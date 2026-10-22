@@ -128,6 +128,11 @@ export default function HomePage() {
   const categoryId = searchParams.get('category')
   const keywordId = searchParams.get('keyword_id')
   const isFavorite = searchParams.get('favorite') === 'true'
+  const readFilter = (() => {
+    const value = searchParams.get('read')
+    return value === 'all' || value === 'read' || value === 'unread' ? value : 'unread'
+  })()
+  const readFilterValue = readFilter === 'all' ? undefined : readFilter === 'read'
 
   useEffect(() => {
     if (keywordId) {
@@ -165,13 +170,14 @@ export default function HomePage() {
   }
 
   const { data, isLoading } = useQuery({
-    queryKey: ['articles', feedId, categoryId, keywordId, isFavorite, sortBy, sortOrder, currentPage, dateFilter, customDateStart, customDateEnd],
+    queryKey: ['articles', feedId, categoryId, keywordId, isFavorite, readFilterValue, sortBy, sortOrder, currentPage, dateFilter, customDateStart, customDateEnd],
     queryFn: async () => {
       const params = new URLSearchParams()
       if (feedId) params.append('feed_id', feedId)
       if (categoryId) params.append('category_id', categoryId)
       if (keywordId) params.append('keyword_id', keywordId)
       if (isFavorite) params.append('is_favorite', 'true')
+      if (readFilterValue !== undefined) params.append('is_read', String(readFilterValue))
       params.append('sort_by', sortBy)
       params.append('sort_order', sortOrder)
       params.append('page', currentPage.toString())
@@ -190,12 +196,13 @@ export default function HomePage() {
   })
 
   const { data: searchData, isLoading: isSearchLoading } = useQuery({
-    queryKey: ['articles-search', searchQuery, feedId, categoryId, searchPage],
+    queryKey: ['articles-search', searchQuery, feedId, categoryId, readFilterValue, searchPage],
     queryFn: async () => {
       const params = new URLSearchParams()
       params.append('q', searchQuery)
       if (feedId) params.append('feed_id', feedId)
       if (categoryId) params.append('category_id', categoryId)
+      if (readFilterValue !== undefined) params.append('is_read', String(readFilterValue))
       params.append('page', searchPage.toString())
       params.append('page_size', PAGE_SIZE.toString())
       
@@ -213,6 +220,7 @@ export default function HomePage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['articles'] })
+      queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
       queryClient.invalidateQueries({ queryKey: ['categories'] })
       queryClient.invalidateQueries({ queryKey: ['keywords'] })
@@ -283,6 +291,7 @@ export default function HomePage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['articles'] })
+      queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
       queryClient.invalidateQueries({ queryKey: ['categories'] })
       queryClient.invalidateQueries({ queryKey: ['keywords'] })
@@ -296,6 +305,7 @@ export default function HomePage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['articles'] })
+      queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
       queryClient.invalidateQueries({ queryKey: ['keywords'] })
       queryClient.invalidateQueries({ queryKey: ['keyword-counts'] })
@@ -310,6 +320,7 @@ export default function HomePage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['articles'] })
+      queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
       queryClient.invalidateQueries({ queryKey: ['categories'] })
       queryClient.invalidateQueries({ queryKey: ['keywords'] })
@@ -318,7 +329,7 @@ export default function HomePage() {
   })
 
   const handleSelectArticle = async (article: Article) => {
-    setSelectedArticle(article)
+    setSelectedArticle(article.is_read ? article : { ...article, is_read: true })
     if (!article.is_read) {
       markReadMutation.mutate(article.id)
     }
@@ -346,6 +357,16 @@ export default function HomePage() {
     setSearchQuery('')
     setIsSearching(false)
     setSearchPage(1)
+  }
+
+  const setReadFilter = (value: 'all' | 'unread' | 'read') => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (value === 'unread') nextParams.delete('read')
+    else nextParams.set('read', value)
+    setSearchParams(nextParams)
+    setCurrentPage(1)
+    setSearchPage(1)
+    articleListRef.current?.scrollTo({ top: 0 })
   }
 
   const toggleSortOrder = () => {
@@ -431,6 +452,30 @@ export default function HomePage() {
               搜索
             </button>
           </form>
+
+          <div className="flex items-center gap-1 border-b border-gray-200 dark:border-gray-700" role="tablist" aria-label="文章阅读状态">
+            {([
+              ['all', '所有'],
+              ['unread', '未读'],
+              ['read', '已读'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={readFilter === value}
+                onClick={() => setReadFilter(value)}
+                className={clsx(
+                  'px-3 py-1.5 text-xs border-b-2 -mb-px transition-colors',
+                  readFilter === value
+                    ? 'border-primary-500 text-primary-600 dark:text-primary-400 font-medium'
+                    : 'border-transparent text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           
           {/* Actions Bar */}
           <div className="flex items-center gap-2 flex-wrap">

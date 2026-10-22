@@ -57,13 +57,19 @@ async def search_articles(
     q: str = Query(..., min_length=1, max_length=200),
     feed_id: int | None = Query(None),
     category_id: int | None = Query(None),
+    is_read: bool | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
     """Search articles by title and content."""
     service = ArticleService(db)
     request = ArticleSearchRequest(
-        query=q, feed_id=feed_id, category_id=category_id, page=page, page_size=page_size
+        query=q,
+        feed_id=feed_id,
+        category_id=category_id,
+        is_read=is_read,
+        page=page,
+        page_size=page_size,
     )
     return await service.search(user_id, request)
 

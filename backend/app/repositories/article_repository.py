@@ -232,6 +232,7 @@ class ArticleRepository:
         query: str,
         feed_id: int | None = None,
         category_id: int | None = None,
+        is_read: bool | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[dict], int]:
@@ -255,6 +256,14 @@ class ArticleRepository:
 
         if category_id is not None:
             base_query = base_query.where(Feed.category_id == category_id)
+
+        if is_read is not None:
+            if is_read:
+                base_query = base_query.where(UserArticle.is_read.is_(True))
+            else:
+                base_query = base_query.where(
+                    or_(UserArticle.is_read.is_(False), UserArticle.is_read.is_(None))
+                )
 
         # Count total
         count_query = select(func.count()).select_from(base_query.subquery())

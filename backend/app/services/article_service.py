@@ -154,6 +154,7 @@ class ArticleService:
             query=request.query,
             feed_id=request.feed_id,
             category_id=request.category_id,
+            is_read=request.is_read,
             page=request.page,
             page_size=request.page_size,
         )

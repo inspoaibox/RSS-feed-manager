@@ -62,6 +62,7 @@ class ArticleSearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=200)
     feed_id: int | None = None
     category_id: int | None = None
+    is_read: bool | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
 
