@@ -35,7 +35,7 @@ export interface Category {
 
 // Feed types
 export type FeedBrowserEngine = 'http' | 'playwright' | 'cloakbrowser'
-export type FeedSourceType = 'rss' | 'whmcs'
+export type FeedSourceType = 'rss' | 'whmcs' | 'x'
 export type FeedProxyMode = 'none' | 'single' | 'pool'
 export type ProxyProtocol = 'http' | 'https' | 'socks4' | 'socks5' | 'socks5h'
 export type TranslateMethod = 'none' | 'ai' | 'google' | 'argos'
@@ -48,6 +48,8 @@ export interface Feed {
   site_url: string | null
   icon_url: string | null
   category_id: number | null
+  source_type: FeedSourceType
+  x_username: string | null
   unread_count: number
   article_count: number
   auto_translate: boolean

@@ -8,7 +8,7 @@
 2. `.env.production` 必须配置 `POSTGRES_PASSWORD`、`REDIS_PASSWORD`、随机 `SECRET_KEY`（至少 32 字符）、HTTPS `BASE_URL` 和对应的 `CORS_ORIGINS`。示例占位密钥会被拒绝。现有数据库和 Redis 卷的密码必须与实际服务一致；修改应用变量不会自动修改已有服务密码。
 3. 生产入口现在绑定 `127.0.0.1:5666`，通过 HTTPS 反向代理访问。生产认证 Cookie 始终使用 Secure/HttpOnly；直接用服务器 IP 的 HTTP 页面不能维持登录。开发环境仍可使用 localhost HTTP。
 4. 拉取新镜像后执行 `docker compose -f docker-compose.prod.yml -f docker-compose.prod.build.yml --env-file .env.production up -d`；浏览器模式加 `--profile browser`。后端先迁移、通过数据库/Redis健康检查，Worker、Beat 和前端随后启动。
-5. 确认 `alembic current` 已到当前版本 `043`。其中 `039` 迁移会删除旧版本留下的跨用户推送记录和不属于订阅者的 Feed/分类通知规则，并将重复设备端点保留为最后注册的账户；`040` 增加用户独立配置的外部通知；`041` 增加通知频道限速和独立失败次数，保留配置、规则与历史；`042` 停用 Mc-Translation 订阅源和规则的翻译设置，清除相关排队状态，保留原文和已保存的译文，不自动改用其他渠道。普通文章、合法通知订阅与阅读状态不受清理影响。迁移回退不能恢复这些违规记录，请保留升级前备份。
+5. 确认 `alembic current` 已到当前版本 `044`。其中 `039` 迁移会删除旧版本留下的跨用户推送记录和不属于订阅者的 Feed/分类通知规则，并将重复设备端点保留为最后注册的账户；`040` 增加用户独立配置的外部通知；`041` 增加通知频道限速和独立失败次数，保留配置、规则与历史；`042` 停用 Mc-Translation 订阅源和规则的翻译设置，清除相关排队状态，保留原文和已保存的译文，不自动改用其他渠道；`043` 增加 AI 翻译用量记录和预算；`044` 增加官方 X.com 订阅源元数据，旧 RSS 订阅默认为 `rss`。普通文章、合法通知订阅与阅读状态不受清理影响。迁移回退不能恢复这些违规记录，请保留升级前备份。
 6. 如果之前使用公开默认 JWT 密钥，升级时替换成随机密钥，所有账户重新登录。已经暴露过的密码或 API Key 应在相应服务轮换。
 
 旧库的浏览器设备唯一约束可能使用自动生成的名称、独立唯一索引，或已经约束为全局唯一。`039` 迁移会按实际约束列识别并调整，兼容缺少 `uq_user_endpoint` 的数据库。若旧镜像在这一步报 `constraint "uq_user_endpoint" ... does not exist`，后端会在启动前反复重启，需要应用包含此兼容修复的迁移脚本；不要通过跳过 `039` 的版本标记绕开安全清理。
@@ -80,6 +80,12 @@ Embedding 任务只能由创建者查看和取消，任务归属保存于 Redis�
 自动翻译按订阅源选择的范围判断是否完成。“翻译正文”只补缺少的译文，成功的标题与分段写入数据库，任务失败、进程重启或预算调整后可以续翻。截断后只允许拆成更小的分段；短文本仍被截断会停止并提示提高输出上限。超时或响应损坏时无法确认服务商是否已处理，系统会阻止自动重发；核对账单后，可点击“重试未确认分段（可能重复计费）”，已经成功的分段会继续复用。
 
 “重新翻译”会创建新的翻译版本，明确重新生成内容。接口参数 `force_full=true` 表示补全标题和正文，`retranslate=true` 才表示重译。旧 `/ai/translate/{article_id}` 接口现在复用同一个后台队列，返回 `translation_status` 和当前译文，调用方应按状态轮询文章，不应把排队响应视为完成。`retry_unknown=true` 显式重试未确认分段，同时保留旧请求的预算占用。
+
+## X.com 官方订阅源
+
+在 X Developer Portal 创建并获准使用的 App 后，把 Bearer Token 配置为服务器环境变量 `X_API_BEARER_TOKEN`，不要提交到 Git、数据库或前端。设置 → 订阅源 → 添加订阅 → X.com 用户中输入用户名或主页地址，例如 `thsottiaux` 或 `https://x.com/thsottiaux`。后端会调用官方 `GET /2/users/by/username/:username` 和 `GET /2/users/:id/tweets`，保存 X 用户 ID 和最新 `since_id`，后续刷新只读取这个 ID 之后的新帖子，避免重复翻页读取旧历史。
+
+X API 订阅只读取公开用户时间线，默认排除回复和转发；`X_API_INCLUDE_REPLIES=true` 可在服务器环境变量中开启回复。每次读取最多 `X_API_MAX_RESULTS` 条（默认 100），具体可用量和速率由 X 开发者项目权限决定。401/403、429 和额度不足会记录为订阅源错误，不会回退到网页抓取或第三方镜像。文章会使用 X 状态链接作为 GUID，因此重复刷新不会重复入库；现有通知、翻译、已读未读和收藏流程继续复用。
 
 渠道连接测试只读取模型列表，不调用生成接口。模型旁的“测试翻译（计费）”使用短文本并限制最多 256 输出 token，受翻译预算约束。OpenAI 渠道默认使用 `max_completion_tokens`，其他兼容渠道默认使用 `max_tokens`；可在渠道编辑中按服务商要求选择，程序不会自动移除输出限制重试。参数说明参考 [OpenAI Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)。
 

@@ -1,5 +1,5 @@
 import { getApiErrorMessage } from '@/utils/apiError'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Check, Star, ExternalLink, Search, SortAsc, SortDesc, X, Languages, FileText, Loader2, ChevronLeft, ChevronRight, Calendar } from 'lucide-react'
@@ -123,6 +123,14 @@ export default function HomePage() {
   const [customDateStart, setCustomDateStart] = useState('')
   const [customDateEnd, setCustomDateEnd] = useState('')
   const [showDatePicker, setShowDatePicker] = useState(false)
+  const [retainedPage, setRetainedPage] = useState<{
+    scope: string
+    data: PaginatedResponse<Article>
+  } | null>(null)
+  const [pageOffsets, setPageOffsets] = useState<{
+    scope: string
+    offsets: Record<number, number>
+  } | null>(null)
 
   const feedId = searchParams.get('feed')
   const categoryId = searchParams.get('category')
@@ -169,8 +177,34 @@ export default function HomePage() {
     }
   }
 
+  const articleFilters = ['articles', feedId, categoryId, keywordId, isFavorite, readFilterValue, sortBy, sortOrder, dateFilter, customDateStart, customDateEnd]
+  const searchFilters = ['articles-search', searchQuery, feedId, categoryId, readFilterValue]
+  const paginationScope = JSON.stringify(isSearching ? searchFilters : articleFilters)
+  const articleOffset = pageOffsets?.scope === JSON.stringify(articleFilters)
+    ? pageOffsets.offsets[currentPage] ?? (currentPage - 1) * PAGE_SIZE : (currentPage - 1) * PAGE_SIZE
+  const searchOffset = pageOffsets?.scope === JSON.stringify(searchFilters)
+    ? pageOffsets.offsets[searchPage] ?? (searchPage - 1) * PAGE_SIZE : (searchPage - 1) * PAGE_SIZE
+  const articleQueryKey = [...articleFilters, currentPage, articleOffset]
+  const searchQueryKey = [...searchFilters, searchPage, searchOffset]
+  const listScope = JSON.stringify(isSearching ? searchQueryKey : articleQueryKey)
+
+  const resetArticlePage = useCallback(() => {
+    setRetainedPage(null)
+    setPageOffsets(null)
+    setCurrentPage(1)
+    setSearchPage(1)
+  }, [])
+
+  useEffect(() => {
+    resetArticlePage()
+  }, [paginationScope, resetArticlePage])
+
+  useEffect(() => {
+    setRetainedPage(null)
+  }, [listScope])
+
   const { data, isLoading } = useQuery({
-    queryKey: ['articles', feedId, categoryId, keywordId, isFavorite, readFilterValue, sortBy, sortOrder, currentPage, dateFilter, customDateStart, customDateEnd],
+    queryKey: articleQueryKey,
     queryFn: async () => {
       const params = new URLSearchParams()
       if (feedId) params.append('feed_id', feedId)
@@ -182,6 +216,7 @@ export default function HomePage() {
       params.append('sort_order', sortOrder)
       params.append('page', currentPage.toString())
       params.append('page_size', PAGE_SIZE.toString())
+      if (readFilter === 'unread') params.append('offset', articleOffset.toString())
       
       // Add date filter
       const dateRange = getDateRange()
@@ -196,7 +231,7 @@ export default function HomePage() {
   })
 
   const { data: searchData, isLoading: isSearchLoading } = useQuery({
-    queryKey: ['articles-search', searchQuery, feedId, categoryId, readFilterValue, searchPage],
+    queryKey: searchQueryKey,
     queryFn: async () => {
       const params = new URLSearchParams()
       params.append('q', searchQuery)
@@ -205,6 +240,7 @@ export default function HomePage() {
       if (readFilterValue !== undefined) params.append('is_read', String(readFilterValue))
       params.append('page', searchPage.toString())
       params.append('page_size', PAGE_SIZE.toString())
+      if (readFilter === 'unread') params.append('offset', searchOffset.toString())
       
       const response = await api.get<PaginatedResponse<Article>>(`/articles/search?${params}`)
       return response.data
@@ -214,17 +250,35 @@ export default function HomePage() {
   })
 
 
+  const updateArticle = useCallback((articleId: number, updates: Partial<Article>) => {
+    const updatePage = (page: PaginatedResponse<Article> | undefined) => {
+      if (!page?.items.some(article => article.id === articleId)) return page
+      return {
+        ...page,
+        items: page.items.map(article => article.id === articleId ? { ...article, ...updates } : article),
+      }
+    }
+    setRetainedPage(prev => prev ? { ...prev, data: updatePage(prev.data) ?? prev.data } : null)
+    setSelectedArticle(prev => prev?.id === articleId ? { ...prev, ...updates } : prev)
+    queryClient.setQueriesData<PaginatedResponse<Article>>({ queryKey: ['articles'] }, updatePage)
+    queryClient.setQueriesData<PaginatedResponse<Article>>({ queryKey: ['articles-search'] }, updatePage)
+  }, [queryClient])
+
   const markReadMutation = useMutation({
     mutationFn: async (articleId: number) => {
       await api.put(`/articles/${articleId}/read`)
     },
-    onSuccess: () => {
+    onSuccess: (_, articleId) => {
+      updateArticle(articleId, { is_read: true })
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
       queryClient.invalidateQueries({ queryKey: ['categories'] })
       queryClient.invalidateQueries({ queryKey: ['keywords'] })
       queryClient.invalidateQueries({ queryKey: ['keyword-counts'] })
+    },
+    onError: (_, articleId) => {
+      updateArticle(articleId, { is_read: false })
     },
   })
 
@@ -234,11 +288,9 @@ export default function HomePage() {
       return response.data
     },
     onSuccess: (data, articleId) => {
+      updateArticle(articleId, { is_favorite: data.is_favorite })
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
-      if (selectedArticle?.id === articleId) {
-        setSelectedArticle(prev => prev ? { ...prev, is_favorite: data.is_favorite } : null)
-      }
     },
   })
 
@@ -252,15 +304,12 @@ export default function HomePage() {
       }>(`/articles/${articleId}/translate?target_language=zh-CN&retranslate=${retranslate}&retry_unknown=${retryUnknown}`)
       return response.data
     },
-    onSuccess: (data) => {
-      if (selectedArticle) {
-        setSelectedArticle(prev => prev ? {
-          ...prev,
-          translation: data.translation ?? prev.translation,
-          translation_status: data.translation_status || 'queued',
-          translation_error: data.translation_error ?? null,
-        } : null)
-      }
+    onSuccess: (data, { articleId }) => {
+      updateArticle(articleId, {
+        ...(data.translation != null ? { translation: data.translation } : {}),
+        translation_status: data.translation_status || 'queued',
+        translation_error: data.translation_error ?? null,
+      })
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['keyword-counts'] })
@@ -272,10 +321,8 @@ export default function HomePage() {
       const response = await api.post<{ summary: string }>(`/articles/${articleId}/summarize`)
       return response.data
     },
-    onSuccess: (data) => {
-      if (selectedArticle) {
-        setSelectedArticle(prev => prev ? { ...prev, summary: data.summary } : null)
-      }
+    onSuccess: (data, articleId) => {
+      updateArticle(articleId, { summary: data.summary })
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['keyword-counts'] })
     },
@@ -290,6 +337,7 @@ export default function HomePage() {
       })
     },
     onSuccess: () => {
+      resetArticlePage()
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
@@ -304,6 +352,7 @@ export default function HomePage() {
       await api.post(`/feeds/${id}/refresh`)
     },
     onSuccess: () => {
+      resetArticlePage()
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
@@ -319,6 +368,7 @@ export default function HomePage() {
       return response.data
     },
     onSuccess: () => {
+      resetArticlePage()
       queryClient.invalidateQueries({ queryKey: ['articles'] })
       queryClient.invalidateQueries({ queryKey: ['articles-search'] })
       queryClient.invalidateQueries({ queryKey: ['feeds'] })
@@ -331,6 +381,16 @@ export default function HomePage() {
   const handleSelectArticle = async (article: Article) => {
     setSelectedArticle(article.is_read ? article : { ...article, is_read: true })
     if (!article.is_read) {
+      if (readFilter === 'unread' && currentData) {
+        // Keep this page's membership and order until the reader navigates or refreshes.
+        setRetainedPage({
+          scope: listScope,
+          data: {
+            ...currentData,
+            items: currentData.items.map(item => item.id === article.id ? { ...item, is_read: true } : item),
+          },
+        })
+      }
       markReadMutation.mutate(article.id)
     }
   }
@@ -360,6 +420,7 @@ export default function HomePage() {
   }
 
   const setReadFilter = (value: 'all' | 'unread' | 'read') => {
+    resetArticlePage()
     const nextParams = new URLSearchParams(searchParams)
     if (value === 'unread') nextParams.delete('read')
     else nextParams.set('read', value)
@@ -374,12 +435,37 @@ export default function HomePage() {
     setCurrentPage(1)
   }
 
-  const currentData = isSearching ? searchData : data
+  const fetchedData = isSearching ? searchData : data
+  const currentData = useMemo(() => {
+    if (!retainedPage || retainedPage.scope !== listScope) return fetchedData
+    const latestArticles = new Map(fetchedData?.items.map(article => [article.id, article]))
+    return {
+      ...retainedPage.data,
+      items: retainedPage.data.items.map(article => {
+        const latest = latestArticles.get(article.id)
+        return latest ? { ...article, ...latest, is_read: article.is_read || latest.is_read } : article
+      }),
+    }
+  }, [fetchedData, listScope, retainedPage])
   const articles = useMemo(() => currentData?.items || [], [currentData?.items])
   const loading = isSearching ? isSearchLoading : isLoading
   const totalPages = currentData?.total_pages || 1
   const page = isSearching ? searchPage : currentPage
   const setPage = isSearching ? setSearchPage : setCurrentPage
+  const pageOffset = isSearching ? searchOffset : articleOffset
+
+  useEffect(() => {
+    if (currentData && page > totalPages) {
+      setPageOffsets(prev => ({
+        scope: paginationScope,
+        offsets: {
+          [totalPages]: prev?.scope === paginationScope && prev.offsets[totalPages] !== undefined
+            ? prev.offsets[totalPages] : Math.max(0, pageOffset - (page - totalPages) * PAGE_SIZE),
+        },
+      }))
+      setPage(totalPages)
+    }
+  }, [currentData, page, pageOffset, paginationScope, setPage, totalPages])
 
   const selectedArticleId = selectedArticle?.id
   const selectedTranslationStatus = selectedArticle ? getTranslationStatus(selectedArticle) : 'none'
@@ -396,16 +482,47 @@ export default function HomePage() {
       return
     }
 
-    const interval = window.setInterval(() => {
-      queryClient.invalidateQueries({ queryKey: ['articles'] })
-      queryClient.invalidateQueries({ queryKey: ['articles-search'] })
+    let cancelled = false
+    let inFlight = false
+    const interval = window.setInterval(async () => {
+      if (inFlight) return
+      inFlight = true
+      try {
+        // A retained read article is absent from unread responses, so poll its details.
+        const response = await api.get<Article>(`/articles/${selectedArticleId}`)
+        if (!cancelled) updateArticle(selectedArticleId, response.data)
+      } catch {
+        // Retry on the next tick without interrupting reading.
+      } finally {
+        inFlight = false
+      }
     }, 5000)
 
-    return () => window.clearInterval(interval)
-  }, [queryClient, selectedArticleId, selectedTranslationStatus])
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [updateArticle, selectedArticleId, selectedTranslationStatus])
 
   const goToPage = (newPage: number) => {
-    if (newPage >= 1 && newPage <= totalPages) {
+    if (newPage !== page && newPage >= 1 && newPage <= totalPages) {
+      let offset = (newPage - 1) * PAGE_SIZE
+      if (readFilter === 'unread') {
+        // Read rows occupy space in the retained page but no longer occupy server offsets.
+        offset = newPage > page
+          ? pageOffset + articles.filter(article => !article.is_read).length + (newPage - page - 1) * PAGE_SIZE
+          : (pageOffsets?.scope === paginationScope ? pageOffsets.offsets[newPage] : undefined)
+            ?? Math.max(0, pageOffset - (page - newPage) * PAGE_SIZE)
+      }
+      setPageOffsets(prev => ({
+        scope: paginationScope,
+        offsets: {
+          ...(prev?.scope === paginationScope ? Object.fromEntries(
+            Object.entries(prev.offsets).filter(([number]) => Number(number) <= Math.min(page, newPage)),
+          ) : {}),
+          [newPage]: offset,
+        },
+      }))
       setPage(newPage)
       requestAnimationFrame(() => {
         articleListRef.current?.scrollTo({ top: 0 })
@@ -623,6 +740,7 @@ export default function HomePage() {
         </div>
 
         {/* List */}
+        {markReadMutation.isError && <p role="alert" className="p-3 text-sm text-red-600">{getApiErrorMessage(markReadMutation.error, '标记已读失败，请重试')}</p>}
         {loading ? (
           <div className="p-4 text-center text-gray-500 dark:text-gray-400">加载中...</div>
         ) : articles.length === 0 ? (
@@ -714,6 +832,7 @@ export default function HomePage() {
                 </button>
                 <button
                   onClick={() => goToPage(page - 1)}
+                  aria-label="上一页"
                   disabled={page === 1}
                   className="p-1 border dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed dark:text-gray-300"
                 >
@@ -724,6 +843,7 @@ export default function HomePage() {
                 </span>
                 <button
                   onClick={() => goToPage(page + 1)}
+                  aria-label="下一页"
                   disabled={page === totalPages}
                   className="p-1 border dark:border-gray-600 rounded hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed dark:text-gray-300"
                 >

@@ -18,6 +18,7 @@
 - 🧠 **AI 智能内容分析**（语义搜索 + AI 总结）
 - 🔔 **推送通知**（订阅 Feed/分组/关键词更新，浏览器/桌面实时推送）
 - 📣 **外部通知**（每个用户独立配置飞书、Telegram、企业微信、邮件、Bark、PushPlus、Server酱与通用 Webhook，按分类或 RSS 自动推送新文章，支持记录与重试，见 [使用说明](docs/NOTIFICATIONS.md)）
+- 𝕏 **官方 X.com 订阅源**（输入公开用户名，使用服务器配置的 X API Bearer Token 获取用户时间线）
 - 🕷️ 自定义抓取规则
 - 📦 OPML 导入导出
 - 💾 配置备份恢复
@@ -72,6 +73,12 @@ cd ..
 # VAPID_PUBLIC_KEY=生成的公钥
 # VAPID_PRIVATE_KEY=生成的私钥
 # VAPID_CONTACT_EMAIL=你的邮箱
+
+# 官方 X API（可选；启用设置中的 X.com 订阅源时必填）
+# X_API_BEARER_TOKEN=你的 X Developer Portal App Bearer Token
+# X_API_BASE_URL=https://api.x.com/2
+# X_API_MAX_RESULTS=100
+# X_API_INCLUDE_REPLIES=false
 
 # 4. 拉取 GitHub Container Registry 镜像并启动
 docker compose -f docker-compose.prod.yml -f docker-compose.prod.build.yml --env-file .env.production pull

@@ -118,6 +118,7 @@ class ArticleRepository:
         date_to: str | None = None,
         page: int = 1,
         page_size: int = 20,
+        offset: int | None = None,
     ) -> tuple[list[dict], int]:
         """Get paginated articles with user state."""
         # Base query joining articles with feeds
@@ -207,7 +208,12 @@ class ArticleRepository:
             order_clause = sort_column.desc()
 
         # Get paginated results
-        query = base_query.order_by(order_clause).offset((page - 1) * page_size).limit(page_size)
+        tie_breaker = Article.id.asc() if sort_order == "asc" else Article.id.desc()
+        query = (
+            base_query.order_by(order_clause, tie_breaker)
+            .offset(offset if offset is not None else (page - 1) * page_size)
+            .limit(page_size)
+        )
 
         result = await self.session.execute(query)
         rows = result.all()
@@ -235,6 +241,7 @@ class ArticleRepository:
         is_read: bool | None = None,
         page: int = 1,
         page_size: int = 20,
+        offset: int | None = None,
     ) -> tuple[list[dict], int]:
         """Search articles by title and content."""
         search_conditions = build_article_search_conditions(query)
@@ -272,8 +279,8 @@ class ArticleRepository:
 
         # Get paginated results
         query_stmt = (
-            base_query.order_by(Article.published_at.desc())
-            .offset((page - 1) * page_size)
+            base_query.order_by(Article.published_at.desc(), Article.id.desc())
+            .offset(offset if offset is not None else (page - 1) * page_size)
             .limit(page_size)
         )
 

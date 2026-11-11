@@ -31,6 +31,7 @@ async def get_articles(
     date_to: str | None = Query(None, description="Filter by date to (YYYY-MM-DD)"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    offset: int | None = Query(None, ge=0),
 ):
     """Get paginated articles with optional filters."""
     service = ArticleService(db)
@@ -46,6 +47,7 @@ async def get_articles(
         date_to=date_to,
         page=page,
         page_size=page_size,
+        offset=offset,
     )
     return await service.get_articles(user_id, filters)
 
@@ -60,6 +62,7 @@ async def search_articles(
     is_read: bool | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    offset: int | None = Query(None, ge=0),
 ):
     """Search articles by title and content."""
     service = ArticleService(db)
@@ -70,6 +73,7 @@ async def search_articles(
         is_read=is_read,
         page=page,
         page_size=page_size,
+        offset=offset,
     )
     return await service.search(user_id, request)
 

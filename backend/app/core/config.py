@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     CLOAKBROWSER_GEOIP: bool = False
     CLOAKBROWSER_HUMANIZE: bool = True
 
+    # Official X API
+    X_API_BEARER_TOKEN: str | None = None
+    X_API_BASE_URL: str = "https://api.x.com/2"
+    X_API_MAX_RESULTS: int = Field(default=100, ge=10, le=100)
+    X_API_INCLUDE_REPLIES: bool = False
+
     # Push Notification (Web Push)
     VAPID_PUBLIC_KEY: str | None = None
     VAPID_PRIVATE_KEY: str | None = None

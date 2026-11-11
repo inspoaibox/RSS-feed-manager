@@ -186,6 +186,10 @@ async def generate_backup_data(db: AsyncSession, user_id: int) -> dict:
         "feeds": [
             {
                 "url": f.url,
+                "source_type": getattr(f, "source_type", "rss"),
+                "x_username": getattr(f, "x_username", None),
+                "x_user_id": getattr(f, "x_user_id", None),
+                "x_since_id": getattr(f, "x_since_id", None),
                 "title": f.title,
                 "description": f.description,
                 "site_url": f.site_url,

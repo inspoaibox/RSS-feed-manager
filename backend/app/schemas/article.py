@@ -54,6 +54,7 @@ class ArticleFilter(BaseModel):
     date_to: str | None = None  # YYYY-MM-DD format
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
+    offset: int | None = Field(default=None, ge=0)
 
 
 class ArticleSearchRequest(BaseModel):
@@ -65,6 +66,7 @@ class ArticleSearchRequest(BaseModel):
     is_read: bool | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
+    offset: int | None = Field(default=None, ge=0)
 
 
 class MarkAllReadRequest(BaseModel):

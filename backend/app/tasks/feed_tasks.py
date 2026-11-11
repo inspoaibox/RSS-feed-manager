@@ -1006,6 +1006,25 @@ def _get_proxy_candidates_sync(db: Session, feed: Feed) -> list[ProxyPoolEntry]:
 
 def _parse_feed_for_sync_refresh(db: Session, feed: Feed) -> ParsedFeed:
     """Parse a feed for Celery refresh, rotating pool proxies when configured."""
+    if getattr(feed, "source_type", "rss") == "x":
+        from app.services.x_api_service import XApiClient
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            parsed, since_id, user = loop.run_until_complete(
+                XApiClient().fetch_timeline(
+                    feed.x_username or feed.url,
+                    user_id=feed.x_user_id,
+                    since_id=feed.x_since_id,
+                )
+            )
+            feed.x_user_id = str(user["id"])
+            feed.x_since_id = since_id
+            return parsed
+        finally:
+            loop.close()
+
     feed_url = feed.url
     use_playwright = feed.use_playwright
     browser_engine = _feed_browser_engine_for_parse(feed)

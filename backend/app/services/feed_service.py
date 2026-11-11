@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import utc_now
+from app.core.config import settings
 from app.models.article import Article
 from app.models.feed import Feed
 from app.repositories.article_repository import ArticleRepository
@@ -18,6 +19,7 @@ from app.repositories.system_settings_repository import SystemSettingsRepository
 from app.schemas.feed import FeedCreate, FeedReorder, FeedResponse, FeedUpdate, OPMLImportResult
 from app.services.browser_fetch_settings import load_browser_fetch_settings
 from app.services.translation_scope import has_translatable_article_text
+from app.services.x_api_service import XApiClient, XApiError, normalize_x_username
 from app.utils.feed_parser import (
     FeedParserError,
     ParsedFeed,
@@ -140,6 +142,15 @@ class FeedService:
                 detail=f"{label} 必须是有效的 http(s) 地址",
             )
 
+    def _validate_x_api_source(self, source_type: str) -> None:
+        if source_type == "x" and not settings.X_API_BEARER_TOKEN:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "服务器尚未配置 X_API_BEARER_TOKEN，请先在环境变量中配置官方 X API Bearer Token"
+                ),
+            )
+
     def _dispatch_feed_refresh(self, feed_id: int, *, browser: bool = False) -> None:
         from app.tasks.feed_tasks import refresh_single_feed
 
@@ -211,6 +222,10 @@ class FeedService:
 
     async def create(self, user_id: int, data: FeedCreate) -> FeedResponse:
         """Create a new feed by parsing the URL."""
+        if data.source_type == "x":
+            self._validate_x_api_source("x")
+            return await self._create_x_feed(user_id, data)
+
         # Check for duplicate URL
         if await self.repo.exists_by_url(user_id, data.url):
             raise HTTPException(
@@ -269,6 +284,7 @@ class FeedService:
         feed = await self.repo.create(
             user_id=user_id,
             url=data.url,
+            source_type=data.source_type,
             title=parsed.title if parsed else self._placeholder_title(data.url),
             description=parsed.description if parsed else None,
             site_url=parsed.site_url if parsed else None,
@@ -299,6 +315,52 @@ class FeedService:
             self._dispatch_feed_refresh(feed.id, browser=True)
             article_count = 0
 
+        return self._to_response(feed, article_count=article_count)
+
+    async def _create_x_feed(self, user_id: int, data: FeedCreate) -> FeedResponse:
+        """Create an official X API timeline subscription and fetch its first page."""
+        if data.category_id:
+            category = await self.category_repo.get_by_id(data.category_id, user_id)
+            if not category:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Category not found"
+                )
+        username = normalize_x_username(data.x_username or data.url)
+        canonical_url = f"https://x.com/{username}"
+        if await self.repo.exists_by_url(user_id, canonical_url):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该 X 用户已订阅")
+        try:
+            client = XApiClient()
+            parsed, since_id, user = await client.fetch_timeline(username)
+        except XApiError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        validated_interval = await self._validate_fetch_interval(data.fetch_interval)
+        feed = await self.repo.create(
+            user_id=user_id,
+            url=canonical_url,
+            title=parsed.title,
+            description=parsed.description,
+            site_url=parsed.site_url,
+            icon_url=parsed.icon_url,
+            source_type="x",
+            x_username=username,
+            x_user_id=str(user["id"]),
+            x_since_id=since_id,
+            category_id=data.category_id,
+            fetch_interval=validated_interval,
+            auto_translate=data.auto_translate,
+            auto_summarize=data.auto_summarize,
+            source_language=data.source_language,
+            target_language=data.target_language,
+            translate_method=data.translate_method,
+            translate_title=data.translate_title,
+            translate_content=data.translate_content,
+        )
+        article_count = await self._save_articles(user_id, feed, parsed)
+        feed.last_fetched_at = utc_now()
+        await self.session.commit()
         return self._to_response(feed, article_count=article_count)
 
     async def _create_whmcs_monitor(self, user_id: int, data: FeedCreate) -> FeedResponse:
@@ -563,6 +625,31 @@ class FeedService:
                     )
         else:
             # Normal RSS feed refresh
+            if getattr(feed, "source_type", "rss") == "x":
+                try:
+                    parsed, since_id, user = await XApiClient().fetch_timeline(
+                        feed.x_username or feed.url,
+                        user_id=feed.x_user_id,
+                        since_id=feed.x_since_id,
+                    )
+                    feed.x_user_id = str(user["id"])
+                    feed.x_since_id = since_id
+                    await self._save_articles(user_id, feed, parsed)
+                    feed.last_fetched_at = utc_now()
+                    feed.last_error = None
+                    feed.error_count = 0
+                    await self.session.commit()
+                except XApiError as exc:
+                    await self.repo.update_fetch_status(feed, success=False, error=str(exc))
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+                    ) from exc
+                counts = await self.repo.get_article_counts(user_id, [feed_id])
+                return self._to_response(
+                    feed,
+                    article_count=counts.get(feed_id, {}).get("article_count", 0),
+                    unread_count=counts.get(feed_id, {}).get("unread_count", 0),
+                )
             if is_browser_engine_enabled(
                 getattr(feed, "browser_engine", None),
                 getattr(feed, "use_playwright", False),
@@ -651,6 +738,27 @@ class FeedService:
                     new_articles += len(articles)
                     success += 1
                 except Exception:
+                    failed += 1
+                continue
+
+            if getattr(feed, "source_type", "rss") == "x":
+                try:
+                    client = XApiClient()
+                    parsed, since_id, user = await client.fetch_timeline(
+                        feed.x_username or feed.url,
+                        user_id=feed.x_user_id,
+                        since_id=feed.x_since_id,
+                    )
+                    feed.x_user_id = str(user["id"])
+                    feed.x_since_id = since_id
+                    await self._save_articles(user_id, feed, parsed)
+                    feed.last_fetched_at = utc_now()
+                    feed.last_error = None
+                    feed.error_count = 0
+                    await self.session.commit()
+                    success += 1
+                except XApiError as exc:
+                    await self.repo.update_fetch_status(feed, success=False, error=str(exc))
                     failed += 1
                 continue
 
@@ -884,6 +992,8 @@ class FeedService:
             site_url=feed.site_url,
             icon_url=feed.icon_url,
             category_id=feed.category_id,
+            source_type=getattr(feed, "source_type", "rss"),
+            x_username=getattr(feed, "x_username", None),
             fetch_interval=feed.fetch_interval,
             last_fetched_at=feed.last_fetched_at,
             auto_translate=feed.auto_translate,

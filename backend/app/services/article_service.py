@@ -51,10 +51,16 @@ class ArticleService:
             date_to=filters.date_to,
             page=filters.page,
             page_size=filters.page_size,
+            offset=filters.offset,
         )
 
         items = [self._to_response(data) for data in articles_data]
         total_pages = math.ceil(total / filters.page_size) if total > 0 else 1
+        if filters.offset is not None:
+            total_pages = max(
+                1,
+                filters.page - 1 + math.ceil(max(0, total - filters.offset) / filters.page_size),
+            )
 
         return ArticleListResponse(
             items=items,
@@ -83,6 +89,7 @@ class ArticleService:
         return ArticleResponse(
             id=article.id,
             feed_id=article.feed_id,
+            feed_title=feed.title,
             title=article.title,
             link=article.link,
             content=article.content,
@@ -157,10 +164,16 @@ class ArticleService:
             is_read=request.is_read,
             page=request.page,
             page_size=request.page_size,
+            offset=request.offset,
         )
 
         items = [self._to_response(data) for data in articles_data]
         total_pages = math.ceil(total / request.page_size) if total > 0 else 1
+        if request.offset is not None:
+            total_pages = max(
+                1,
+                request.page - 1 + math.ceil(max(0, total - request.offset) / request.page_size),
+            )
 
         return ArticleListResponse(
             items=items,

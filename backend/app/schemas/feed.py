@@ -9,7 +9,7 @@ FeedBrowserEngine = Literal["http", "playwright", "cloakbrowser"]
 FeedProxyMode = Literal["none", "single", "pool"]
 FeedProxyProtocol = Literal["http", "https", "socks4", "socks5", "socks5h"]
 FeedTranslateMethod = Literal["none", "ai", "google", "argos"]
-FeedSourceType = Literal["rss", "whmcs"]
+FeedSourceType = Literal["rss", "whmcs", "x"]
 
 
 class FeedCreate(BaseModel):
@@ -17,6 +17,7 @@ class FeedCreate(BaseModel):
 
     url: str = Field(..., max_length=2048)
     source_type: FeedSourceType = "rss"
+    x_username: str | None = Field(None, max_length=100)
     category_id: int | None = None
     fetch_interval: int = Field(default=3600, ge=60, le=86400)
     use_playwright: bool = False  # Use browser automation for Cloudflare protected sites
@@ -47,6 +48,7 @@ class FeedUpdate(BaseModel):
     """Schema for updating a feed."""
 
     title: str | None = Field(None, max_length=255)
+    x_username: str | None = Field(None, max_length=100)
     category_id: int | None = None
     fetch_interval: int | None = Field(None, ge=60, le=86400)
     auto_translate: bool | None = None
@@ -83,6 +85,8 @@ class FeedResponse(BaseModel):
     site_url: str | None
     icon_url: str | None
     category_id: int | None
+    source_type: FeedSourceType = "rss"
+    x_username: str | None = None
     fetch_interval: int
     last_fetched_at: datetime | None
     auto_translate: bool

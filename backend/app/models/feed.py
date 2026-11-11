@@ -33,6 +33,10 @@ class Feed(BaseModel):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     site_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     icon_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(20), default="rss", nullable=False)
+    x_username: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    x_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    x_since_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Fetch settings
     fetch_interval: Mapped[int] = mapped_column(Integer, default=3600)  # seconds

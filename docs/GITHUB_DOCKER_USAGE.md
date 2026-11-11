@@ -161,6 +161,16 @@ Copy-Item .env.production.example .env.production
 nano .env.production
 ```
 
+如果要启用设置中的 X.com 官方订阅源，在 `.env.production` 中增加服务器端 Bearer Token：
+
+```dotenv
+X_API_BEARER_TOKEN=你的_X_Developer_Portal_App_Bearer_Token
+X_API_BASE_URL=https://api.x.com/2
+X_API_MAX_RESULTS=100
+```
+
+Token 只注入 backend 和 Celery worker，不会保存到数据库或返回前端。X 订阅创建时会调用官方用户查询接口和用户时间线接口，后续刷新使用 X API 返回的分页游标增量拉取；接口额度不足、权限不足或限流会记录在订阅源错误状态中。
+
 至少修改以下配置：
 
 ```env

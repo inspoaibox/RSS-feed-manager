@@ -160,6 +160,12 @@ async def import_backup_data(db: AsyncSession, user_id: int, data: dict) -> Impo
                 )
                 values = {
                     "title": feed_data.get("title", ""),
+                    "source_type": feed_data.get("source_type")
+                    if feed_data.get("source_type") in {"rss", "whmcs", "x"}
+                    else "rss",
+                    "x_username": feed_data.get("x_username"),
+                    "x_user_id": feed_data.get("x_user_id"),
+                    "x_since_id": feed_data.get("x_since_id"),
                     "description": feed_data.get("description"),
                     "site_url": feed_data.get("site_url"),
                     "icon_url": feed_data.get("icon_url"),

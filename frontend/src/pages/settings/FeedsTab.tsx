@@ -13,6 +13,7 @@ export default function FeedsTab() {
   const [showAddForm, setShowAddForm] = useState(false)
   const [newFeedUrl, setNewFeedUrl] = useState('')
   const [newFeedSourceType, setNewFeedSourceType] = useState<FeedSourceType>('rss')
+  const [newFeedXUsername, setNewFeedXUsername] = useState('')
   const [newFeedCategory, setNewFeedCategory] = useState<number | null>(null)
   const [newFeedInterval, setNewFeedInterval] = useState<number | null>(null)
   const [newFeedBrowserEngine, setNewFeedBrowserEngine] = useState<FeedBrowserEngine>('http')
@@ -92,8 +93,9 @@ export default function FeedsTab() {
   const addFeedMutation = useMutation({
     mutationFn: async () => {
       const response = await api.post('/feeds', { 
-        url: newFeedUrl, 
+        url: newFeedSourceType === 'x' ? newFeedXUsername.trim() : newFeedUrl,
         source_type: newFeedSourceType,
+        x_username: newFeedSourceType === 'x' ? newFeedXUsername.trim() : null,
         category_id: newFeedCategory,
         fetch_interval: newFeedInterval ?? defaultSyncInterval,
         use_playwright: newFeedBrowserEngine !== 'http',
@@ -121,6 +123,7 @@ export default function FeedsTab() {
       setShowAddForm(false)
       setNewFeedUrl('')
       setNewFeedSourceType('rss')
+      setNewFeedXUsername('')
       setNewFeedCategory(null)
       setNewFeedInterval(3600)
       setNewFeedBrowserEngine('http')
@@ -465,12 +468,26 @@ export default function FeedsTab() {
                 if (sourceType === 'whmcs' && newFeedBrowserEngine === 'cloakbrowser') {
                   setNewFeedBrowserEngine('http')
                 }
+                if (sourceType === 'x') {
+                  setNewFeedBrowserEngine('http')
+                  setNewFeedProxyMode('none')
+                }
               }}
               className="w-44 px-3 py-2 border dark:border-gray-600 rounded bg-white dark:bg-gray-800 dark:text-white"
             >
               <option value="rss">普通订阅源</option>
               <option value="whmcs">WHMCS 监控</option>
+              <option value="x">X.com 用户</option>
             </select>
+            {newFeedSourceType === 'x' ? (
+              <input
+                type="text"
+                placeholder="X 用户名或主页地址，例如 thsottiaux"
+                value={newFeedXUsername}
+                onChange={(e) => setNewFeedXUsername(e.target.value)}
+                className="flex-1 px-3 py-2 border dark:border-gray-600 rounded bg-white dark:bg-gray-800 dark:text-white"
+              />
+            ) : (
             <input
               type="text"
               placeholder={newFeedSourceType === 'whmcs' ? 'WHMCS 产品页地址' : 'RSS 订阅地址 (支持 Telegram 频道链接自动转换)'}
@@ -478,8 +495,14 @@ export default function FeedsTab() {
               onChange={(e) => handleUrlChange(e.target.value)}
               className="flex-1 px-3 py-2 border dark:border-gray-600 rounded bg-white dark:bg-gray-800 dark:text-white"
             />
+            )}
           </div>
           <div>
+            {newFeedSourceType === 'x' && (
+              <p className="text-xs text-blue-600 dark:text-blue-300 mt-1">
+                使用服务器配置的官方 X API Bearer Token，首次添加会验证账号并拉取最新公开文章。
+              </p>
+            )}
             {newFeedSourceType === 'rss' && (
               <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
               💡 支持直接粘贴 Telegram 频道链接 (如 https://t.me/channel_name)，将自动转换为 RSSHub 格式
@@ -507,7 +530,7 @@ export default function FeedsTab() {
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2 p-2 bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-800 rounded">
+          <div style={{ display: newFeedSourceType === 'x' ? 'none' : undefined }} className="flex items-center gap-2 p-2 bg-yellow-50 dark:bg-yellow-900/30 border border-yellow-200 dark:border-yellow-800 rounded">
             <span className="text-sm dark:text-yellow-200">抓取方式</span>
             <select
               value={newFeedBrowserEngine}
@@ -521,10 +544,10 @@ export default function FeedsTab() {
               )}
             </select>
             <span className="text-xs text-yellow-600 dark:text-yellow-400">
-              {newFeedSourceType === 'whmcs' ? 'WHMCS 监控支持普通抓取或 Playwright' : 'CloakBrowser 作为独立增强方案'}
+              {newFeedSourceType === 'x' ? 'X.com 使用官方 API，不经过浏览器抓取' : newFeedSourceType === 'whmcs' ? 'WHMCS 监控支持普通抓取或 Playwright' : 'CloakBrowser 作为独立增强方案'}
             </span>
           </div>
-          <div className="grid gap-2 p-2 bg-slate-50 dark:bg-gray-800 border border-slate-200 dark:border-gray-600 rounded">
+          <div style={{ display: newFeedSourceType === 'x' ? 'none' : undefined }} className="grid gap-2 p-2 bg-slate-50 dark:bg-gray-800 border border-slate-200 dark:border-gray-600 rounded">
             <div className="flex items-center gap-2">
               <span className="text-sm text-gray-700 dark:text-gray-200">代理配置</span>
               <select
