@@ -7,6 +7,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.config import settings
 from app.core.database import Base, BaseModel
 
 if TYPE_CHECKING:
@@ -52,8 +53,8 @@ class Article(BaseModel):
     # Cached images (JSON array of local paths)
     cached_images: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Vector embedding for semantic search (1536 dimensions for OpenAI text-embedding-3-small)
-    embedding: Mapped[Any | None] = mapped_column(Vector(1536), nullable=True)
+    # Vector embedding for semantic search (dimension controlled by EMBEDDING_DIM env var)
+    embedding: Mapped[Any | None] = mapped_column(Vector(settings.EMBEDDING_DIM), nullable=True)
 
     # Relationships
     external_deliveries: Mapped[list["NotificationDelivery"]] = relationship(

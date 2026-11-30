@@ -6,9 +6,10 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# 默认 OpenAI Embedding 模型配置
+from app.core.config import settings
+
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
-EMBEDDING_DIMENSIONS = 1536
+EMBEDDING_DIMENSIONS: int = settings.EMBEDDING_DIM
 
 
 class EmbeddingServiceError(Exception):

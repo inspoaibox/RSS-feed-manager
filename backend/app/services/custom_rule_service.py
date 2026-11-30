@@ -1,8 +1,11 @@
 """Custom rule service."""
 
 import json
+import logging
 from hashlib import md5
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 import httpx
 from bs4 import BeautifulSoup
@@ -633,8 +636,8 @@ class CustomRuleService:
                 "proxy_mode",
                 "single" if getattr(rule, "proxy_enabled", False) else "none",
             )
-            print(f"[CustomRule] use_playwright={rule.use_playwright} for rule {rule.id}")
-            print(f"[CustomRule] proxy_mode={proxy_mode} for rule {rule.id}")
+            logger.debug("[CustomRule] use_playwright=%s for rule %d", rule.use_playwright, rule.id)
+            logger.debug("[CustomRule] proxy_mode=%s for rule %d", proxy_mode, rule.id)
             html_content = await self._fetch_html_with_proxy(
                 rule.user_id,
                 rule.target_url,
@@ -645,13 +648,13 @@ class CustomRuleService:
                 getattr(rule, "proxy_pool_country", None),
                 getattr(rule, "proxy_pool_protocol", None),
             )
-            print(f"[CustomRule] Loaded {len(html_content)} bytes")
+            logger.debug("[CustomRule] Loaded %d bytes", len(html_content))
 
             soup = BeautifulSoup(html_content, "html.parser")
 
             # Use specialized parser for telegram
             rule_type = getattr(rule, "rule_type", "general") or "general"
-            print(f"[CustomRule] rule_type={rule_type}")
+            logger.debug("[CustomRule] rule_type=%s", rule_type)
 
             if rule_type == "whmcs":
                 new_articles = await self._save_whmcs_status_article(rule, feed_id, html_content)
@@ -687,7 +690,7 @@ class CustomRuleService:
             else:
                 items = soup.select(rule.list_selector)
 
-            print(f"[CustomRule] Found {len(items)} items")
+            logger.debug("[CustomRule] Found %d items", len(items))
 
             new_articles = []
             new_article_ids: list[int] = []
@@ -817,9 +820,9 @@ class CustomRuleService:
 
                 # Debug first item
                 if idx == 0:
-                    print(
-                        f"[CustomRule] First item: title={title[:50]}..., "
-                        f"link={link}, guid={guid[:8]}"
+                    logger.debug(
+                        "[CustomRule] First item: title=%s..., link=%s, guid=%s",
+                        title[:50], link, guid[:8],
                     )
 
                 # Check if article already exists
@@ -846,9 +849,9 @@ class CustomRuleService:
 
             await self.keyword_repo.sync_article_matches(rule.user_id, new_article_ids)
 
-            print(
-                f"[CustomRule] Skipped {skipped_no_title_link} (no title/link), "
-                f"{skipped_existing} (existing), added {len(new_articles)} new"
+            logger.debug(
+                "[CustomRule] Skipped %d (no title/link), %d (existing), added %d new",
+                skipped_no_title_link, skipped_existing, len(new_articles),
             )
 
             # Update rule and feed status

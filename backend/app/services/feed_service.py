@@ -1,7 +1,10 @@
 """Feed service for business logic."""
 
 import json
+import logging
 from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
 
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -968,7 +971,7 @@ class FeedService:
                 article.translation_status = "failed"
                 article.translation_error = f"Translation queue dispatch failed: {error}"[:1000]
                 await self.session.commit()
-            print(f"[FeedService] Translation dispatch failed for article {article_id}: {error}")
+            logger.warning("[FeedService] Translation dispatch failed for article %s: %s", article_id, error)
 
     async def reorder(self, user_id: int, data: FeedReorder) -> list[FeedResponse]:
         """Reorder feeds by updating their positions."""

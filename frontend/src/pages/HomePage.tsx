@@ -2,108 +2,16 @@ import { getApiErrorMessage } from '@/utils/apiError'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Check, Star, ExternalLink, Search, SortAsc, SortDesc, X, Languages, FileText, Loader2, ChevronLeft, ChevronRight, Calendar } from 'lucide-react'
+import { RefreshCw, Check, Star, Search, SortAsc, SortDesc, X, FileText, Loader2, ChevronLeft, ChevronRight, Calendar } from 'lucide-react'
 import api from '@/services/api'
-import { sanitizeHtml } from '@/utils/sanitizeHtml'
-import { safeExternalUrl } from '@/utils/safeExternalUrl'
 import type { Article, PaginatedResponse, TranslationStatus } from '@/types'
+import {
+  getToday, getYesterday, getStartOfDay, getEndOfDay,
+  stripHtml, getDisplayTitle, getTranslationStatus, getTranslationStatusText, getTranslationStatusClass,
+  isTranslationActive,
+} from '@/utils/articleHelpers'
+import { ArticleDetail } from '@/components/ArticleDetail'
 import clsx from 'clsx'
-
-// Helper to get date string in YYYY-MM-DD format for date input
-const formatDateForInput = (date: Date): string => {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-// Get start of day in local timezone as ISO string
-const getStartOfDay = (dateStr: string): string => {
-  const date = new Date(dateStr + 'T00:00:00')
-  return date.toISOString()
-}
-
-// Get end of day in local timezone as ISO string  
-const getEndOfDay = (dateStr: string): string => {
-  const date = new Date(dateStr + 'T23:59:59')
-  return date.toISOString()
-}
-
-// Get today's date string
-const getToday = () => formatDateForInput(new Date())
-
-// Get yesterday's date string
-const getYesterday = () => {
-  const yesterday = new Date()
-  yesterday.setDate(yesterday.getDate() - 1)
-  return formatDateForInput(yesterday)
-}
-
-// Helper function to strip HTML tags and get plain text
-const stripHtml = (html: string | null | undefined): string => {
-  if (!html) return ''
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  return doc.body.textContent || ''
-}
-
-// Helper function to parse translation JSON (title and content)
-const parseTranslation = (translation: string | null | undefined): { title: string; content: string } => {
-  if (!translation) return { title: '', content: '' }
-  
-  try {
-    const data = JSON.parse(translation)
-    return {
-      title: data.title || '',
-      content: data.content || ''
-    }
-  } catch {
-    // Fallback for old format (plain text)
-    return { title: '', content: translation }
-  }
-}
-
-const getDisplayTitle = (article: Article): string => {
-  const translatedData = parseTranslation(article.translation)
-  return translatedData.title || article.title
-}
-
-const getTranslationStatus = (article: Article): TranslationStatus => {
-  return article.translation_status || (article.translation ? 'completed' : 'none')
-}
-
-const isTranslationActive = (status: TranslationStatus): boolean => {
-  return status === 'queued' || status === 'translating'
-}
-
-const getTranslationStatusText = (status: TranslationStatus): string => {
-  switch (status) {
-    case 'queued':
-      return '待翻译'
-    case 'translating':
-      return '翻译中'
-    case 'completed':
-      return '已翻译'
-    case 'failed':
-      return '翻译失败'
-    default:
-      return ''
-  }
-}
-
-const getTranslationStatusClass = (status: TranslationStatus): string => {
-  switch (status) {
-    case 'queued':
-      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-900/30 dark:text-amber-200 dark:border-amber-700'
-    case 'translating':
-      return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-200 dark:border-blue-700'
-    case 'completed':
-      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-200 dark:border-emerald-700'
-    case 'failed':
-      return 'bg-red-50 text-red-700 border-red-200 dark:bg-red-900/30 dark:text-red-200 dark:border-red-700'
-    default:
-      return ''
-  }
-}
 
 const PAGE_SIZE = 30
 
@@ -869,171 +777,14 @@ export default function HomePage() {
         selectedArticle ? 'block' : 'hidden md:block'
       )}>
         {selectedArticle ? (
-          <>
-            <div className="sticky top-0 bg-white dark:bg-gray-800 border-b dark:border-gray-700 p-3 flex items-center gap-2">
-                <button
-                  onClick={() => setSelectedArticle(null)}
-                  className="md:hidden p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded dark:text-gray-200"
-                >
-                  ← 返回
-                </button>
-                <div className="ml-auto flex items-center gap-1">
-                  {(() => {
-                    const translationStatus = getTranslationStatus(selectedArticle)
-                    const translationBusy = translateMutation.isPending || (translationStatus === 'queued' || translationStatus === 'translating')
-                    const translatedData = parseTranslation(selectedArticle.translation)
-                    const hasTranslatedContent = translatedData.content && translatedData.content.trim() !== ''
-
-                    // 按钮文本逻辑：
-                    // - 如果正在翻译：显示状态文本
-                    // - 如果翻译失败：显示"重新翻译"
-                    // - 如果只翻译了标题（没有正文）：显示"翻译正文"
-                    // - 如果已完成：显示"重新翻译"
-                    // - 否则：显示"翻译"
-                    let buttonTitle = '翻译'
-                    if (translationBusy) {
-                      buttonTitle = getTranslationStatusText(translationStatus)
-                    } else if (translationStatus === 'failed') {
-                      buttonTitle = '继续翻译'
-                    } else if (translationStatus === 'completed' && !hasTranslatedContent) {
-                      buttonTitle = '翻译正文'
-                    } else if (translationStatus === 'completed') {
-                      buttonTitle = '重新翻译'
-                    }
-
-                    return (
-                      <button
-                        onClick={() => translateMutation.mutate({ articleId: selectedArticle.id, retranslate: translationStatus === 'completed' && Boolean(hasTranslatedContent) })}
-                        disabled={translationBusy}
-                        className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-purple-600 dark:text-purple-400 disabled:opacity-50"
-                        title={buttonTitle}
-                      >
-                        {translationBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Languages className="w-4 h-4" />}
-                      </button>
-                    )
-                  })()}
-                  <button
-                    onClick={() => summarizeMutation.mutate(selectedArticle.id)}
-                    disabled={summarizeMutation.isPending}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded text-green-600 dark:text-green-400 disabled:opacity-50"
-                    title="AI 整理"
-                  >
-                    {summarizeMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
-                  </button>
-                  {selectedArticle.link && (
-                    <a
-                      href={safeExternalUrl(selectedArticle.link)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded dark:text-gray-300"
-                      title="打开原文"
-                    >
-                      <ExternalLink className="w-4 h-4" />
-                    </a>
-                  )}
-                </div>
-            </div>
-            {translateMutation.isError && <p role="alert" className="p-3 text-sm text-red-600">{getApiErrorMessage(translateMutation.error, '翻译请求失败')}</p>}
-            {selectedArticle.translation_status === 'failed' && (
-              <div className="p-3 text-sm text-red-700 dark:text-red-300">
-                <p>{selectedArticle.translation_error}</p>
-                <button disabled={translateMutation.isPending}
-                  onClick={() => translateMutation.mutate({ articleId: selectedArticle.id, retryUnknown: true })}
-                  className="mt-2 px-3 py-1 border rounded disabled:opacity-50">
-                  重试未确认分段（可能重复计费）
-                </button>
-              </div>
-            )}
-            <article className="p-6 max-w-3xl mx-auto">
-                {(() => {
-                  const translatedData = parseTranslation(selectedArticle.translation)
-                  const hasTranslatedContent = translatedData.content && translatedData.content.trim() !== ''
-                  const hasTranslatedTitle = translatedData.title && translatedData.title.trim() !== ''
-                  const showingTranslation = selectedArticle.translation && showTranslation && (hasTranslatedTitle || hasTranslatedContent)
-                  const translationStatus = getTranslationStatus(selectedArticle)
-
-                  return (
-                    <>
-                      <h1 className="text-2xl font-bold text-gray-900 dark:text-white mb-4">
-                        {showingTranslation && hasTranslatedTitle ? translatedData.title : selectedArticle.title}
-                      </h1>
-                      <div className="flex items-center gap-4 text-sm text-gray-500 dark:text-gray-400 mb-6">
-                        <span>{new Date(selectedArticle.published_at).toLocaleString()}</span>
-                        {selectedArticle.author && <span>作者: {selectedArticle.author}</span>}
-                      </div>
-                      {translationStatus !== 'none' && (
-                        <div
-                          className={clsx(
-                            'mb-4 inline-flex max-w-full items-center gap-2 rounded border px-2 py-1 text-xs',
-                            getTranslationStatusClass(translationStatus)
-                          )}
-                        >
-                          {isTranslationActive(translationStatus) && <Loader2 className="w-3 h-3 animate-spin flex-shrink-0" />}
-                          <span className="flex-shrink-0">{getTranslationStatusText(translationStatus)}</span>
-                          {translationStatus === 'failed' && selectedArticle.translation_error && (
-                            <span className="truncate" title={selectedArticle.translation_error}>
-                              {selectedArticle.translation_error}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {selectedArticle.summary && (
-                        <div className="mb-6 p-4 bg-green-50 dark:bg-green-900/30 rounded-lg">
-                          <h3 className="text-sm font-semibold text-green-700 dark:text-green-400 mb-2">AI 整理</h3>
-                          <div className="text-gray-700 dark:text-gray-300 prose prose-sm dark:prose-invert max-w-none whitespace-pre-wrap">
-                            {selectedArticle.summary}
-                          </div>
-                        </div>
-                      )}
-                      {/* 只有当标题和正文都有翻译时，才显示译文/原文切换按钮 */}
-                      {selectedArticle.translation && hasTranslatedTitle && hasTranslatedContent && (
-                        <div className="mb-4 flex gap-2">
-                          <button
-                            onClick={() => setShowTranslation(true)}
-                            className={clsx(
-                              'px-3 py-1 text-sm rounded',
-                              showTranslation ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600'
-                            )}
-                          >
-                            译文
-                          </button>
-                          <button
-                            onClick={() => setShowTranslation(false)}
-                            className={clsx(
-                              'px-3 py-1 text-sm rounded',
-                              !showTranslation ? 'bg-primary-600 text-white' : 'bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-600'
-                            )}
-                          >
-                            原文
-                          </button>
-                        </div>
-                      )}
-                      {/* 如果只翻译了标题，显示提示 */}
-                      {selectedArticle.translation && hasTranslatedTitle && !hasTranslatedContent && (
-                        <div className="mb-4 p-3 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded text-sm text-blue-700 dark:text-blue-300">
-                          💡 当前仅翻译了标题，正文显示原文。点击右上角 <Languages className="w-3 h-3 inline mx-1" /> 按钮可翻译全文。
-                        </div>
-                      )}
-                      {showingTranslation && hasTranslatedContent ? (
-                        <div
-                          className="prose prose-sm dark:prose-invert max-w-none dark:text-gray-200"
-                          dangerouslySetInnerHTML={{
-                            __html: sanitizeHtml(translatedData.content)
-                          }}
-                        />
-                      ) : (
-                        <div
-                          className="prose prose-sm dark:prose-invert max-w-none dark:text-gray-200"
-                          dangerouslySetInnerHTML={{
-                            __html: sanitizeHtml(selectedArticle.full_content || selectedArticle.content || '')
-                          }}
-                        />
-                      )}
-                    </>
-                  )
-                })()}
-            </article>
-          </>
+          <ArticleDetail
+            article={selectedArticle}
+            showTranslation={showTranslation}
+            setShowTranslation={setShowTranslation}
+            onClose={() => setSelectedArticle(null)}
+            translateMutation={translateMutation}
+            summarizeMutation={summarizeMutation}
+          />
         ) : (
           <div className="h-full flex items-center justify-center p-8 text-center">
             <div>

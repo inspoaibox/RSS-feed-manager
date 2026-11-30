@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.clock import utc_now
@@ -29,20 +29,44 @@ def iter_batches(values: Iterable, batch_size: int = READ_STATE_BATCH_SIZE):
         yield batch
 
 
+def _translation_text_expr():
+    """
+    Build an expression that extracts searchable text from the translation JSON column.
+
+    The translation column stores a JSON object like:
+      {"title": "...", "content": "...", "summary": "..."}
+    We concatenate the JSON string values so ILIKE only matches user-visible text,
+    not JSON keys or structural characters.
+    """
+    # json_extract_path_text is PostgreSQL-specific; SQLite falls back to plain column.
+    # Using func.coalesce to guard against NULL.
+    title_text = func.coalesce(func.json_extract_path_text(Article.translation, "title"), "")
+    content_text = func.coalesce(func.json_extract_path_text(Article.translation, "content"), "")
+    summary_text = func.coalesce(func.json_extract_path_text(Article.translation, "summary"), "")
+    return func.concat(title_text, " ", content_text, " ", summary_text)
+
+
 def build_article_search_conditions(query: str) -> list:
     """Build AND search conditions from whitespace-separated terms."""
     terms = query.strip().split()
-    fields = (
+    plain_fields = (
         Article.title,
         Article.content,
         Article.full_content,
         Article.summary,
-        Article.translation,
         Article.author,
         Feed.title,
     )
 
-    return [or_(*(field.ilike(f"%{term}%") for field in fields)) for term in terms]
+    conditions = []
+    for term in terms:
+        pattern = f"%{term}%"
+        per_term = [field.ilike(pattern) for field in plain_fields]
+        # Search within extracted translation text, not raw JSON
+        per_term.append(_translation_text_expr().ilike(pattern))
+        conditions.append(or_(*per_term))
+
+    return conditions
 
 
 class ArticleRepository:
@@ -423,6 +447,46 @@ class ArticleRepository:
             self.session.add_all(new_user_articles)
         await self.session.flush()
         return count
+
+    async def mark_all_read_by_user(self, user_id: int) -> int:
+        """Mark all articles belonging to this user as read with a single bulk query."""
+        from sqlalchemy import update
+
+        now = utc_now()
+
+        # Update existing UserArticle rows that are unread
+        update_result = await self.session.execute(
+            update(UserArticle)
+            .where(
+                UserArticle.user_id == user_id,
+                or_(UserArticle.is_read.is_(False), UserArticle.is_read.is_(None)),
+            )
+            .values(is_read=True, read_at=now)
+        )
+        updated = update_result.rowcount
+
+        # Insert rows for articles that have no UserArticle record yet
+        article_ids_result = await self.session.execute(
+            select(Article.id)
+            .join(Feed, Article.feed_id == Feed.id)
+            .outerjoin(
+                UserArticle,
+                and_(UserArticle.article_id == Article.id, UserArticle.user_id == user_id),
+            )
+            .where(Feed.user_id == user_id, UserArticle.id.is_(None))
+        )
+        missing_ids = [row[0] for row in article_ids_result.all()]
+
+        if missing_ids:
+            self.session.add_all(
+                [
+                    UserArticle(user_id=user_id, article_id=aid, is_read=True, read_at=now)
+                    for aid in missing_ids
+                ]
+            )
+            await self.session.flush()
+
+        return updated + len(missing_ids)
 
     async def count_unread_by_feed(self, user_id: int, feed_id: int) -> int:
         """Count unread articles in a feed."""

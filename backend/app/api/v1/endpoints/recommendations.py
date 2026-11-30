@@ -1,6 +1,10 @@
 """Recommended feeds API endpoints."""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
+
+logger = logging.getLogger(__name__)
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -194,13 +198,13 @@ async def subscribe_to_recommendation(
         from app.tasks.feed_tasks import refresh_single_feed
 
         result = refresh_single_feed.delay(feed.id)
-        print(
-            f"[Recommendations] Triggered refresh_single_feed for feed {feed.id}, "
-            f"task_id={result.id}"
+        logger.info(
+            "[Recommendations] Triggered refresh_single_feed for feed %d, task_id=%s",
+            feed.id, result.id,
         )
     except Exception as e:
         # If Celery is not available, ignore - user can manually refresh
-        print(f"[Recommendations] Failed to trigger Celery task for feed {feed.id}: {e}")
+        logger.warning("[Recommendations] Failed to trigger Celery task for feed %d: %s", feed.id, e)
 
     return {"success": True, "message": f"已订阅 {rec.title}，正在抓取文章...", "feed_id": feed.id}
 

@@ -303,7 +303,6 @@ def translate_google_article_sync(
     title: str,
     content: str,
     target_language: str,
-    loop,
 ) -> tuple[str, str]:
     """Sync-session helper for Celery tasks."""
     entries = list(
@@ -326,7 +325,7 @@ def translate_google_article_sync(
         legacy_key = db.execute(
             select(User.google_translate_api_key).where(User.id == user_id)
         ).scalar_one_or_none()
-        return _translate_with_key_sync(legacy_key, title, content, target_language, loop)
+        return _translate_with_key_sync(legacy_key, title, content, target_language)
 
     for entry in sequence:
         try:
@@ -335,7 +334,6 @@ def translate_google_article_sync(
                 title,
                 content,
                 target_language,
-                loop,
             )
             _record_key_success(entry, 1, character_count)
             db.flush()
@@ -355,13 +353,10 @@ def _translate_with_key_sync(
     title: str,
     content: str,
     target_language: str,
-    loop,
 ) -> tuple[str, str]:
+    import asyncio
+
     service = GoogleTranslateService(api_key=api_key)
-    translated_title = (
-        loop.run_until_complete(service.translate(title, target_language)) if title else ""
-    )
-    translated_content = (
-        loop.run_until_complete(service.translate(content, target_language)) if content else ""
-    )
+    translated_title = asyncio.run(service.translate(title, target_language)) if title else ""
+    translated_content = asyncio.run(service.translate(content, target_language)) if content else ""
     return translated_title, translated_content

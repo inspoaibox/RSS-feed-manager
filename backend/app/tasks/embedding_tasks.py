@@ -1,8 +1,11 @@
 """Article embedding background tasks."""
 
 import asyncio
+import logging
 
 from celery import shared_task
+
+logger = logging.getLogger(__name__)
 from sqlalchemy import select
 
 from app.models.ai_provider import AIProvider
@@ -11,16 +14,7 @@ from app.models.feed import Feed
 from app.models.user import User
 
 
-def get_sync_session():
-    from app.tasks.feed_tasks import get_sync_session as session
-
-    return session()
-
-
-def get_redis_client():
-    from app.tasks.feed_tasks import get_redis_client as client
-
-    return client()
+from app.tasks._task_helpers import get_redis_client, get_sync_session
 
 
 @shared_task(name="app.tasks.feed_tasks.generate_article_embedding")
@@ -188,7 +182,7 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
                                     db.flush()
                                 batch_processed += 1
                             except Exception as update_error:
-                                print(f"Error updating article {article.id}: {update_error}")
+                                logger.error("Error updating article %d: %s", article.id, update_error)
                                 errors += 1
                         else:
                             errors += 1
@@ -209,9 +203,9 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
                         },
                     )
 
-                    print(
-                        f"Batch {batch_num + 1}/{total_batches} completed: "
-                        f"processed {processed}, errors {errors}"
+                    logger.info(
+                        "Batch %d/%d completed: processed %d, errors %d",
+                        batch_num + 1, total_batches, processed, errors,
                     )
 
                     # Small delay between batches to avoid rate limiting
@@ -220,7 +214,7 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
 
                 except Exception as batch_error:
                     db.rollback()  # Rollback on batch error
-                    print(f"Error in batch {batch_num + 1}: {batch_error}")
+                    logger.error("Error in batch %d: %s", batch_num + 1, batch_error)
                     errors += len(batch_articles)
                     # Continue with next batch instead of failing completely
                     continue
@@ -232,7 +226,7 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
                 "total": len(article_ids),
             }
         except Exception as e:
-            print(f"Error in batch embedding generation: {e}")
+            logger.error("Error in batch embedding generation: %s", e)
             return {"success": False, "error": str(e), "processed": processed, "errors": errors}
         finally:
             loop.close()

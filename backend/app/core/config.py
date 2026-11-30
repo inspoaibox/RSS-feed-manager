@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     VAPID_CONTACT_EMAIL: str | None = None
     NOTIFICATION_ENCRYPTION_KEY: str | None = Field(None, min_length=32)
 
+    # Embedding
+    EMBEDDING_DIM: int = 1536  # Change together with the DB migration when switching models
+
     # Request safety
     MAX_IMPORT_BYTES: int = 10 * 1024 * 1024
     ALLOW_PRIVATE_FETCH_URLS: bool = False

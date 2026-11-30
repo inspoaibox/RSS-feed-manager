@@ -1,9 +1,12 @@
 """OAuth authentication endpoints."""
 
 import json
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
+
+logger = logging.getLogger(__name__)
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -181,7 +184,7 @@ async def linuxdo_callback(
             token_response.raise_for_status()
             token_data = token_response.json()
         except Exception as e:
-            print(f"Token exchange error: {e}")
+            logger.error("Token exchange error: %s", e)
             return RedirectResponse(url="/login?error=oauth_error&message=token_exchange_failed")
 
         access_token = token_data.get("access_token")
@@ -198,7 +201,7 @@ async def linuxdo_callback(
             userinfo_response.raise_for_status()
             userinfo = userinfo_response.json()
         except Exception as e:
-            print(f"Userinfo error: {e}")
+            logger.error("Userinfo error: %s", e)
             return RedirectResponse(url="/login?error=oauth_error&message=userinfo_failed")
 
     # Extract user info (Discourse format)

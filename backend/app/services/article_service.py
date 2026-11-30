@@ -147,12 +147,7 @@ class ArticleService:
             await self.keyword_repo.ensure_article_matches(user_id, [keyword])
             return await self.repo.mark_all_read_by_keyword(user_id, keyword)
         else:
-            # Mark all user's articles as read
-            feeds = await self.feed_repo.get_all_by_user(user_id)
-            count = 0
-            for feed in feeds:
-                count += await self.repo.mark_all_read_by_feed(user_id, feed.id)
-            return count
+            return await self.repo.mark_all_read_by_user(user_id)
 
     async def search(self, user_id: int, request: ArticleSearchRequest) -> ArticleListResponse:
         """Search articles."""

@@ -1,17 +1,19 @@
 """Feed-related background tasks."""
 
 import asyncio
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta
 from hashlib import md5
 
+logger = logging.getLogger(__name__)
+
 from celery import shared_task
-from sqlalchemy import create_engine, delete, insert, literal, or_, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import delete, insert, literal, or_, select
+from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
-from app.core.config import settings
 from app.models.ai_provider import AIModel, AIProvider
 from app.models.argos_translation_log import ArgosTranslationLog
 from app.models.article import Article
@@ -37,6 +39,37 @@ from app.services.translation_scope import (
     translation_parts,
     translation_satisfies_targets,
 )
+from app.tasks._task_helpers import (
+    ARTICLE_GUID_BATCH_SIZE,
+    ARTICLE_TRANSLATION_QUEUE_LOCK_TTL,
+    CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL,
+    FEED_REFRESH_QUEUE_LOCK_TTL,
+    _acquire_article_translation_slot,
+    _acquire_custom_rule_execution_slot,
+    _acquire_feed_refresh_slot,
+    _article_translation_slot_key,
+    _current_task_queue,
+    _custom_rule_execution_slot_key,
+    _existing_article_guids,
+    _feed_browser_engine_for_parse,
+    _feed_refresh_slot_key,
+    _feed_uses_browser,
+    _is_due_for_fetch,
+    _iter_batches,
+    _naive_utc,
+    _next_fetch_at,
+    _redis_value_matches,
+    _refresh_custom_rule_slot_for_worker,
+    _refresh_feed_slot_for_worker,
+    _release_article_translation_slot,
+    _release_custom_rule_execution_slot,
+    _release_feed_refresh_slot,
+    _rule_uses_browser,
+    _sync_keyword_matches_for_articles_sync,
+    get_redis_client,
+    get_sync_database_url,
+    get_sync_session,
+)
 from app.tasks.embedding_tasks import (
     generate_article_embedding as generate_article_embedding,
 )
@@ -60,27 +93,6 @@ from app.utils.whmcs_monitor import (
 )
 
 
-# Create sync engine for Celery tasks
-# Read DATABASE_URL directly from environment to avoid caching issues
-def get_sync_database_url() -> str:
-    url = os.environ.get("DATABASE_URL", settings.DATABASE_URL)
-    if "postgresql+asyncpg" in url:
-        return url.replace("postgresql+asyncpg", "postgresql+psycopg2")
-    elif "sqlite+aiosqlite" in url:
-        return url.replace("sqlite+aiosqlite", "sqlite")
-    return url
-
-
-# Lazy initialization of database engine
-_sync_engine = None
-_SyncSessionLocal = None
-FEED_REFRESH_QUEUE_LOCK_TTL = int(os.environ.get("FEED_REFRESH_QUEUE_LOCK_TTL", "900"))
-ARTICLE_TRANSLATION_QUEUE_LOCK_TTL = int(
-    os.environ.get("ARTICLE_TRANSLATION_QUEUE_LOCK_TTL", "14400")
-)
-CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL = int(
-    os.environ.get("CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL", "900")
-)
 FEED_REFRESH_DISPATCH_LIMIT = int(os.environ.get("FEED_REFRESH_DISPATCH_LIMIT", "100"))
 CUSTOM_RULE_DISPATCH_LIMIT = int(os.environ.get("CUSTOM_RULE_DISPATCH_LIMIT", "10"))
 FEED_PROXY_POOL_ATTEMPT_LIMIT = int(os.environ.get("FEED_PROXY_POOL_ATTEMPT_LIMIT", "3"))
@@ -91,269 +103,6 @@ FEED_REFRESH_TASK_SOFT_TIME_LIMIT = int(os.environ.get("FEED_REFRESH_TASK_SOFT_T
 FEED_REFRESH_TASK_TIME_LIMIT = int(os.environ.get("FEED_REFRESH_TASK_TIME_LIMIT", "360"))
 CUSTOM_RULE_TASK_SOFT_TIME_LIMIT = int(os.environ.get("CUSTOM_RULE_TASK_SOFT_TIME_LIMIT", "300"))
 CUSTOM_RULE_TASK_TIME_LIMIT = int(os.environ.get("CUSTOM_RULE_TASK_TIME_LIMIT", "360"))
-ARTICLE_GUID_BATCH_SIZE = 1000
-
-
-def get_sync_session():
-    """Get a sync database session, initializing engine if needed."""
-    global _sync_engine, _SyncSessionLocal
-    if _sync_engine is None:
-        _sync_engine = create_engine(get_sync_database_url())
-        _SyncSessionLocal = sessionmaker(bind=_sync_engine)
-    return _SyncSessionLocal()
-
-
-def get_redis_client():
-    """Get a Redis client for Celery coordination locks."""
-    import redis
-
-    redis_url = os.environ.get("REDIS_URL", settings.REDIS_URL)
-    return redis.from_url(redis_url, socket_connect_timeout=5, socket_timeout=5)
-
-
-def _iter_batches(values, batch_size: int = ARTICLE_GUID_BATCH_SIZE):
-    batch = []
-    for value in values:
-        batch.append(value)
-        if len(batch) >= batch_size:
-            yield batch
-            batch = []
-    if batch:
-        yield batch
-
-
-def _existing_article_guids(db: Session, feed_id: int, guids) -> set[str]:
-    unique_guids = list(dict.fromkeys(guid for guid in guids if guid))
-    if not unique_guids:
-        return set()
-
-    existing: set[str] = set()
-    for guid_batch in _iter_batches(unique_guids):
-        existing.update(
-            db.execute(
-                select(Article.guid).where(
-                    Article.feed_id == feed_id,
-                    Article.guid.in_(guid_batch),
-                )
-            )
-            .scalars()
-            .all()
-        )
-    return existing
-
-
-def _sync_keyword_matches_for_articles_sync(
-    db: Session,
-    user_id: int,
-    article_ids,
-) -> None:
-    unique_article_ids = list(dict.fromkeys(article_id for article_id in article_ids if article_id))
-    if not unique_article_ids:
-        return
-
-    subscriptions = list(
-        db.execute(
-            select(KeywordSubscription)
-            .where(KeywordSubscription.user_id == user_id)
-            .order_by(KeywordSubscription.position, KeywordSubscription.created_at)
-        )
-        .scalars()
-        .all()
-    )
-    subscription_ids = [subscription.id for subscription in subscriptions]
-    if not subscription_ids:
-        return
-
-    db.execute(
-        delete(KeywordArticleMatch).where(
-            KeywordArticleMatch.article_id.in_(unique_article_ids),
-            KeywordArticleMatch.keyword_subscription_id.in_(subscription_ids),
-        )
-    )
-
-    for subscription in subscriptions:
-        conditions = build_keyword_conditions(subscription)
-        source_conditions = build_keyword_source_conditions(subscription)
-        if not conditions:
-            continue
-
-        db.execute(
-            insert(KeywordArticleMatch).from_select(
-                ["keyword_subscription_id", "article_id"],
-                select(literal(subscription.id), Article.id)
-                .join(Feed, Article.feed_id == Feed.id)
-                .where(
-                    Feed.user_id == user_id,
-                    Article.id.in_(unique_article_ids),
-                    or_(*conditions),
-                    *source_conditions,
-                ),
-            )
-        )
-
-    db.flush()
-
-
-def _feed_refresh_slot_key(feed_id: int) -> str:
-    return f"refresh_feed_{feed_id}_queued_or_running"
-
-
-def _redis_value_matches(value, expected: str) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace") == expected
-    return str(value) == expected
-
-
-def _acquire_feed_refresh_slot(redis_client, feed_id: int, owner: str) -> bool:
-    return bool(
-        redis_client.set(
-            _feed_refresh_slot_key(feed_id),
-            owner,
-            nx=True,
-            ex=FEED_REFRESH_QUEUE_LOCK_TTL,
-        )
-    )
-
-
-def _refresh_feed_slot_for_worker(redis_client, feed_id: int, owner: str) -> bool:
-    key = _feed_refresh_slot_key(feed_id)
-    current_owner = redis_client.get(key)
-
-    if current_owner is None:
-        return _acquire_feed_refresh_slot(redis_client, feed_id, owner)
-
-    if _redis_value_matches(current_owner, owner):
-        redis_client.expire(key, FEED_REFRESH_QUEUE_LOCK_TTL)
-        return True
-
-    return False
-
-
-def _release_feed_refresh_slot(redis_client, feed_id: int, owner: str) -> None:
-    script = """
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-        return redis.call("del", KEYS[1])
-    end
-    return 0
-    """
-    try:
-        redis_client.eval(script, 1, _feed_refresh_slot_key(feed_id), owner)
-    except Exception:
-        pass
-
-
-def _naive_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=None) if value.tzinfo else value
-
-
-def _next_fetch_at(last_fetched_at: datetime | None, fetch_interval: int | None) -> datetime:
-    last_fetched = _naive_utc(last_fetched_at)
-    if last_fetched is None:
-        return datetime.min
-    return last_fetched + timedelta(seconds=fetch_interval or 0)
-
-
-def _is_due_for_fetch(
-    last_fetched_at: datetime | None, fetch_interval: int | None, now: datetime | None = None
-) -> bool:
-    return (now or utc_now()) >= _next_fetch_at(last_fetched_at, fetch_interval)
-
-
-def _current_task_queue(task) -> str | None:
-    delivery_info = getattr(getattr(task, "request", None), "delivery_info", None) or {}
-    return delivery_info.get("routing_key") or delivery_info.get("queue")
-
-
-def _feed_uses_browser(feed: Feed) -> bool:
-    if getattr(feed, "use_playwright", False):
-        return True
-    engine = (getattr(feed, "browser_engine", None) or "").strip().lower()
-    return bool(engine and engine != "http")
-
-
-def _feed_browser_engine_for_parse(feed: Feed) -> str | None:
-    engine = (getattr(feed, "browser_engine", None) or "").strip().lower()
-    if getattr(feed, "use_playwright", False) and (not engine or engine == "http"):
-        return "playwright"
-    return engine or None
-
-
-def _rule_uses_browser(rule: CustomRule) -> bool:
-    return bool(getattr(rule, "use_playwright", False))
-
-
-def _custom_rule_execution_slot_key(rule_id: int) -> str:
-    return f"execute_custom_rule_{rule_id}_queued_or_running"
-
-
-def _acquire_custom_rule_execution_slot(redis_client, rule_id: int, owner: str) -> bool:
-    return bool(
-        redis_client.set(
-            _custom_rule_execution_slot_key(rule_id),
-            owner,
-            nx=True,
-            ex=CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL,
-        )
-    )
-
-
-def _refresh_custom_rule_slot_for_worker(redis_client, rule_id: int, owner: str) -> bool:
-    key = _custom_rule_execution_slot_key(rule_id)
-    current_owner = redis_client.get(key)
-
-    if current_owner is None:
-        return _acquire_custom_rule_execution_slot(redis_client, rule_id, owner)
-
-    if _redis_value_matches(current_owner, owner):
-        redis_client.expire(key, CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL)
-        return True
-
-    return False
-
-
-def _release_custom_rule_execution_slot(redis_client, rule_id: int, owner: str) -> None:
-    script = """
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-        return redis.call("del", KEYS[1])
-    end
-    return 0
-    """
-    try:
-        redis_client.eval(script, 1, _custom_rule_execution_slot_key(rule_id), owner)
-    except Exception:
-        pass
-
-
-def _article_translation_slot_key(article_id: int) -> str:
-    return f"translate_article_{article_id}_queued_or_running"
-
-
-def _acquire_article_translation_slot(redis_client, article_id: int, owner: str) -> bool:
-    return bool(
-        redis_client.set(
-            _article_translation_slot_key(article_id),
-            owner,
-            nx=True,
-            ex=ARTICLE_TRANSLATION_QUEUE_LOCK_TTL,
-        )
-    )
-
-
-def _release_article_translation_slot(redis_client, article_id: int, owner: str) -> None:
-    script = """
-    if redis.call("get", KEYS[1]) == ARGV[1] then
-        return redis.call("del", KEYS[1])
-    end
-    return 0
-    """
-    try:
-        redis_client.eval(script, 1, _article_translation_slot_key(article_id), owner)
-    except Exception:
-        pass
 
 
 def _translation_method_for_feed(feed: Feed) -> str:
@@ -542,21 +291,21 @@ def _dispatch_article_postprocess_tasks(
                 _dispatch_article_summary(article_id)
                 counts["summary"] += 1
             except Exception as exc:
-                print(f"Failed to dispatch summary task for article {article_id}: {exc}")
+                logger.warning("Failed to dispatch summary task for article %s: %s", article_id, exc)
 
         if article_id in embedding_set:
             try:
                 _dispatch_article_embedding(article_id, auto=True)
                 counts["embedding"] += 1
             except Exception as exc:
-                print(f"Failed to dispatch embedding task for article {article_id}: {exc}")
+                logger.warning("Failed to dispatch embedding task for article %s: %s", article_id, exc)
 
         if push:
             try:
                 _dispatch_article_push(article_id)
                 counts["push"] += 1
             except Exception as exc:
-                print(f"Failed to dispatch push task for article {article_id}: {exc}")
+                logger.warning("Failed to dispatch push task for article %s: %s", article_id, exc)
 
     return counts
 
@@ -570,14 +319,11 @@ def _trigger_push_notifications(db: Session, article: Article) -> None:
         pushes_sent = service.check_and_trigger_pushes(article)
 
         if pushes_sent > 0:
-            print(
-                f"Sent {pushes_sent} push notifications for article {article.id}: "
-                f"{article.title[:50]}"
-            )
+            logger.info("Sent %d push notifications for article %d: %s", pushes_sent, article.id, article.title[:50])
 
     except Exception as e:
         # Don't fail the article save if push notification fails
-        print(f"Failed to trigger push notifications for article {article.id}: {e}")
+        logger.warning("Failed to trigger push notifications for article %d: %s", article.id, e)
 
 
 def _process_article_with_ai(db: Session, article: Article, feed: Feed) -> tuple[bool, bool]:
@@ -703,102 +449,95 @@ def _perform_article_translation_sync(
 
     user = db.execute(select(User).where(User.id == feed.user_id)).scalar_one_or_none()
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
+    if translate_method == "google":
+        from app.services.google_translate_key_service import (
+            translate_google_article_sync,
+        )
 
-    try:
-        if translate_method == "google":
-            from app.services.google_translate_key_service import (
-                translate_google_article_sync,
+        translated_title, translated_content = translate_google_article_sync(
+            db,
+            feed.user_id,
+            title,
+            content,
+            target,
+        )
+
+    elif translate_method == "argos":
+        from app.services.argos_translate_service import ArgosTranslateService
+
+        source_language = (
+            getattr(feed, "source_language", None)
+            or (user.argos_source_language if user else None)
+            or "en"
+        )
+        translated_title, translated_content = ArgosTranslateService(
+            source_language
+        ).translate_article_sync(title, content, target)
+
+    elif translate_method == "ai":
+        default_model = db.execute(
+            select(AIModel)
+            .join(AIProvider, AIModel.provider_id == AIProvider.id)
+            .where(
+                AIProvider.user_id == feed.user_id,
+                AIModel.is_default.is_(True),
+                AIProvider.is_active.is_(True),
+                AIModel.is_active.is_(True),
             )
+        ).scalar_one_or_none()
 
-            translated_title, translated_content = translate_google_article_sync(
-                db,
-                feed.user_id,
-                title,
-                content,
-                target,
-                loop,
+        if not default_model:
+            raise ValueError("请先在 AI 设置中设置默认模型")
+
+        provider = db.execute(
+            select(AIProvider).where(AIProvider.id == default_model.provider_id)
+        ).scalar_one_or_none()
+
+        if not provider:
+            raise ValueError("AI provider not found")
+
+        translate_prompt = user.translate_prompt if user and user.translate_prompt else None
+
+        from app.services.ai_client import create_ai_client
+        from app.services.ai_usage_service import TranslationUsageRecorder
+
+        recorder = TranslationUsageRecorder(
+            db,
+            feed.user_id,
+            provider.id,
+            default_model.id,
+            article_id=article.id,
+            revision=article.translation_revision,
+            target=target,
+        )
+        client = create_ai_client(
+            provider.type,
+            provider.api_key,
+            provider.base_url,
+            default_model.model_id,
+            max_output_tokens=user.translation_max_output_tokens,
+            max_input_tokens=user.translation_max_input_tokens,
+            token_limit_parameter=provider.token_limit_parameter,
+            recorder=recorder,
+        )
+        translated_title = parts["title"]
+        translated_content = parts["content"]
+        if title:
+            translated_title = asyncio.run(
+                translate_text_with_chunking(client, title, target, translate_prompt)
             )
-
-        elif translate_method == "argos":
-            from app.services.argos_translate_service import ArgosTranslateService
-
-            source_language = (
-                getattr(feed, "source_language", None)
-                or (user.argos_source_language if user else None)
-                or "en"
-            )
-            translated_title, translated_content = ArgosTranslateService(
-                source_language
-            ).translate_article_sync(title, content, target)
-
-        elif translate_method == "ai":
-            default_model = db.execute(
-                select(AIModel)
-                .join(AIProvider, AIModel.provider_id == AIProvider.id)
-                .where(
-                    AIProvider.user_id == feed.user_id,
-                    AIModel.is_default.is_(True),
-                    AIProvider.is_active.is_(True),
-                    AIModel.is_active.is_(True),
+            parts["title"] = translated_title
+            article.translation = encode_translation(parts, article, target)
+            db.commit()
+        if ai_content:
+            translated_content = plain_text_to_html(
+                asyncio.run(
+                    translate_text_with_chunking(client, ai_content, target, translate_prompt)
                 )
-            ).scalar_one_or_none()
-
-            if not default_model:
-                raise ValueError("请先在 AI 设置中设置默认模型")
-
-            provider = db.execute(
-                select(AIProvider).where(AIProvider.id == default_model.provider_id)
-            ).scalar_one_or_none()
-
-            if not provider:
-                raise ValueError("AI provider not found")
-
-            translate_prompt = user.translate_prompt if user and user.translate_prompt else None
-
-            from app.services.ai_client import create_ai_client
-            from app.services.ai_usage_service import TranslationUsageRecorder
-
-            recorder = TranslationUsageRecorder(
-                db,
-                feed.user_id,
-                provider.id,
-                default_model.id,
-                article_id=article.id,
-                revision=article.translation_revision,
-                target=target,
             )
-            client = create_ai_client(
-                provider.type,
-                provider.api_key,
-                provider.base_url,
-                default_model.model_id,
-                max_output_tokens=user.translation_max_output_tokens,
-                max_input_tokens=user.translation_max_input_tokens,
-                token_limit_parameter=provider.token_limit_parameter,
-                recorder=recorder,
-            )
-            translated_title = parts["title"]
-            translated_content = parts["content"]
-            if title:
-                translated_title = loop.run_until_complete(
-                    translate_text_with_chunking(client, title, target, translate_prompt)
-                )
-                parts["title"] = translated_title
-                article.translation = encode_translation(parts, article, target)
-                db.commit()
-            if ai_content:
-                translated_content = plain_text_to_html(
-                    loop.run_until_complete(
-                        translate_text_with_chunking(client, ai_content, target, translate_prompt)
-                    )
-                )
 
-        else:
-            raise ValueError(f"Unsupported translate method: {translate_method}")
-    finally:
-        loop.close()
+    else:
+        raise ValueError(f"Unsupported translate method: {translate_method}")
 
     parts["title"] = translated_title or parts["title"]
     parts["content"] = translated_content or parts["content"]
@@ -925,7 +664,7 @@ def _run_article_translation(article_id, target_language, force_full, revision):
             _sync_keyword_matches_for_articles_sync(db, feed.user_id, [article.id])
             _finish_argos_translation_log(argos_log, "completed", started_at, completed_at)
             db.commit()
-            print(f"{method} translated article {article.id}: {article.title[:50]}...")
+            logger.info("%s translated article %d: %s", method, article.id, article.title[:50])
             return {
                 "success": True,
                 "article_id": article_id,
@@ -940,7 +679,7 @@ def _run_article_translation(article_id, target_language, force_full, revision):
             article.translation_completed_at = completed_at
             _finish_argos_translation_log(argos_log, "failed", started_at, completed_at, str(exc))
             db.commit()
-            print(f"Translate error for article {article_id}: {exc}")
+            logger.error("Translate error for article %s: %s", article_id, exc)
             return {
                 "success": False,
                 "article_id": article_id,
@@ -1009,21 +748,16 @@ def _parse_feed_for_sync_refresh(db: Session, feed: Feed) -> ParsedFeed:
     if getattr(feed, "source_type", "rss") == "x":
         from app.services.x_api_service import XApiClient
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            parsed, since_id, user = loop.run_until_complete(
-                XApiClient().fetch_timeline(
-                    feed.x_username or feed.url,
-                    user_id=feed.x_user_id,
-                    since_id=feed.x_since_id,
-                )
+        parsed, since_id, user = asyncio.run(
+            XApiClient().fetch_timeline(
+                feed.x_username or feed.url,
+                user_id=feed.x_user_id,
+                since_id=feed.x_since_id,
             )
-            feed.x_user_id = str(user["id"])
-            feed.x_since_id = since_id
-            return parsed
-        finally:
-            loop.close()
+        )
+        feed.x_user_id = str(user["id"])
+        feed.x_since_id = since_id
+        return parsed
 
     feed_url = feed.url
     use_playwright = feed.use_playwright
@@ -1053,56 +787,51 @@ def _parse_feed_for_sync_refresh(db: Session, feed: Feed) -> ParsedFeed:
     if hasattr(db, "commit"):
         db.commit()
 
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        if proxy_mode == "pool":
-            last_error = ""
-            attempted = 0
-            for proxy_id, proxy_url, proxy in proxy_candidates:
-                if attempted >= FEED_PROXY_POOL_ATTEMPT_LIMIT:
-                    break
-                attempted += 1
-                try:
-                    parsed = loop.run_until_complete(
-                        parse_feed(
-                            feed_url,
-                            use_playwright=use_playwright,
-                            browser_engine=browser_engine,
-                            proxy_url=proxy_url,
-                            browser_settings=browser_settings,
-                        )
+    if proxy_mode == "pool":
+        last_error = ""
+        attempted = 0
+        for proxy_id, proxy_url, proxy in proxy_candidates:
+            if attempted >= FEED_PROXY_POOL_ATTEMPT_LIMIT:
+                break
+            attempted += 1
+            try:
+                parsed = asyncio.run(
+                    parse_feed(
+                        feed_url,
+                        use_playwright=use_playwright,
+                        browser_engine=browser_engine,
+                        proxy_url=proxy_url,
+                        browser_settings=browser_settings,
                     )
-                    if proxy_id is not None:
-                        _record_proxy_success_by_id_sync(db, proxy_id)
-                    else:
-                        _record_proxy_success_sync(db, proxy)
-                    return parsed
-                except Exception as exc:
-                    last_error = str(exc)
-                    if is_browser_runtime_error(exc):
-                        raise FeedParserError(f"浏览器运行环境异常，停止代理轮换: {last_error}")
-                    if proxy_id is not None:
-                        _record_proxy_failure_by_id_sync(db, proxy_id, last_error)
-                    else:
-                        _record_proxy_failure_sync(db, proxy, last_error)
+                )
+                if proxy_id is not None:
+                    _record_proxy_success_by_id_sync(db, proxy_id)
+                else:
+                    _record_proxy_success_sync(db, proxy)
+                return parsed
+            except Exception as exc:
+                last_error = str(exc)
+                if is_browser_runtime_error(exc):
+                    raise FeedParserError(f"浏览器运行环境异常，停止代理轮换: {last_error}")
+                if proxy_id is not None:
+                    _record_proxy_failure_by_id_sync(db, proxy_id, last_error)
+                else:
+                    _record_proxy_failure_sync(db, proxy, last_error)
 
-            raise FeedParserError(
-                f"代理池本轮 {attempted}/{len(proxy_candidates)} 个代理全部失败: "
-                f"{last_error or '未知错误'}"
-            )
-
-        return loop.run_until_complete(
-            parse_feed(
-                feed_url,
-                use_playwright=use_playwright,
-                browser_engine=browser_engine,
-                proxy_url=single_proxy_url,
-                browser_settings=browser_settings,
-            )
+        raise FeedParserError(
+            f"代理池本轮 {attempted}/{len(proxy_candidates)} 个代理全部失败: "
+            f"{last_error or '未知错误'}"
         )
-    finally:
-        loop.close()
+
+    return asyncio.run(
+        parse_feed(
+            feed_url,
+            use_playwright=use_playwright,
+            browser_engine=browser_engine,
+            proxy_url=single_proxy_url,
+            browser_settings=browser_settings,
+        )
+    )
 
 
 def _refresh_feed_sync(db: Session, feed: Feed) -> int:
@@ -1303,16 +1032,12 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
             "proxy_mode",
             "single" if getattr(rule, "proxy_enabled", False) else "none",
         )
-        print(f"[CustomRule] use_playwright={rule.use_playwright} for rule {rule.id}")
-        print(f"[CustomRule] proxy_mode={proxy_mode} for rule {rule.id}")
+        logger.debug("[CustomRule] use_playwright=%s for rule %d", rule.use_playwright, rule.id)
+        logger.debug("[CustomRule] proxy_mode=%s for rule %d", proxy_mode, rule.id)
         browser_settings = load_browser_fetch_settings_sync(db) if rule.use_playwright else None
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-
-            @safe_browser_fetch
-            async def _fetch_with_playwright(proxy_url: str | None = None):
+        @safe_browser_fetch
+        async def _fetch_with_playwright(proxy_url: str | None = None):
                 await validate_outbound_http_url(rule.target_url)
                 from playwright.async_api import async_playwright
 
@@ -1332,7 +1057,7 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
                 if playwright_proxy:
                     launch_kwargs["proxy"] = playwright_proxy
 
-                print(f"[CustomRule] Starting Playwright for {rule.target_url}")
+                logger.debug("[CustomRule] Starting Playwright for %s", rule.target_url)
                 browser = None
                 context = None
                 try:
@@ -1397,8 +1122,8 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
 
             def _fetch_once(proxy_url: str | None = None) -> str:
                 if rule.use_playwright:
-                    return loop.run_until_complete(_fetch_with_playwright(proxy_url))
-                return loop.run_until_complete(_fetch_with_httpx(proxy_url))
+                    return asyncio.run(_fetch_with_playwright(proxy_url))
+                return asyncio.run(_fetch_with_httpx(proxy_url))
 
             if proxy_mode == "pool":
                 candidates = _get_proxy_candidates_sync(db, rule)
@@ -1432,15 +1157,13 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
                 )
                 html_content = _fetch_once(proxy_url)
 
-            print(f"[CustomRule] Loaded {len(html_content)} bytes")
-        finally:
-            loop.close()
+        logger.debug("[CustomRule] Loaded %d bytes", len(html_content))
 
         soup = BeautifulSoup(html_content, "html.parser")
 
         # Use specialized parser for telegram/twitter
         rule_type = getattr(rule, "rule_type", "general") or "general"
-        print(f"[CustomRule] rule_type={rule_type}")
+        logger.debug("[CustomRule] rule_type=%s", rule_type)
 
         if rule_type == "whmcs":
             new_articles = _save_whmcs_status_article_sync(db, rule, feed_id, html_content)
@@ -1480,7 +1203,7 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
         else:
             items = soup.select(rule.list_selector)
 
-        print(f"[CustomRule] Found {len(items)} items")
+        logger.debug("[CustomRule] Found %d items", len(items))
 
         new_articles = []
         new_article_ids: list[int] = []
@@ -1600,8 +1323,9 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
                 guid = md5(title.encode()).hexdigest()
 
             if idx == 0:
-                print(
-                    f"[CustomRule] First item: title={title[:50]}..., link={link}, guid={guid[:8]}"
+                logger.debug(
+                    "[CustomRule] First item: title=%s..., link=%s, guid=%s",
+                    title[:50], link, guid[:8],
                 )
 
             # Check if article exists
@@ -1645,9 +1369,9 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
 
         _sync_keyword_matches_for_articles_sync(db, rule.user_id, new_article_ids)
 
-        print(
-            f"[CustomRule] Skipped {skipped_no_title_link} (no title/link), "
-            f"{skipped_existing} (existing), added {len(new_articles)} new"
+        logger.debug(
+            "[CustomRule] Skipped %d (no title/link), %d (existing), added %d new",
+            skipped_no_title_link, skipped_existing, len(new_articles),
         )
 
         # Update rule and feed status
@@ -1831,10 +1555,9 @@ def refresh_due_feeds(self) -> dict:
                     dispatched_regular += 1
 
             if skipped_queued:
-                print(
-                    "[FeedRefreshDedup] "
-                    f"Skipped {skipped_queued} feeds already queued/running "
-                    f"during dispatch task {self.request.id}"
+                logger.debug(
+                    "[FeedRefreshDedup] Skipped %d feeds already queued/running during dispatch task %s",
+                    skipped_queued, self.request.id,
                 )
 
             return {
@@ -1868,7 +1591,7 @@ def refresh_single_feed(self, feed_id: int, refresh_owner: str | None = None) ->
     release_slot = True
 
     if not _refresh_feed_slot_for_worker(redis_client, feed_id, owner):
-        print(f"[FeedRefreshDedup] Skipped feed {feed_id}: already queued or processing")
+        logger.debug("[FeedRefreshDedup] Skipped feed %d: already queued or processing", feed_id)
         return {
             "success": True,
             "feed_id": feed_id,
@@ -1925,11 +1648,11 @@ def refresh_single_feed(self, feed_id: int, refresh_owner: str | None = None) ->
 
             try:
                 new_count = _refresh_feed_sync(db, feed)
-                print(f"Refreshed feed {feed.id} ({feed.title}): {new_count} new articles")
+                logger.info("Refreshed feed %d (%s): %d new articles", feed.id, feed.title, new_count)
                 return {"success": True, "feed_id": feed_id, "new_articles": new_count}
             except Exception as e:
                 db.rollback()
-                print(f"Error refreshing feed {feed.id}: {e}")
+                logger.error("Error refreshing feed %d: %s", feed.id, e)
                 if is_browser_runtime_error(e):
                     raise
                 return {"success": False, "feed_id": feed_id, "error": str(e)}
@@ -2028,10 +1751,9 @@ def execute_all_custom_rules(self) -> dict:
                     dispatched_regular += 1
 
             if skipped_queued:
-                print(
-                    "[CustomRuleDedup] "
-                    f"Skipped {skipped_queued} rules already queued/running "
-                    f"during dispatch task {self.request.id}"
+                logger.debug(
+                    "[CustomRuleDedup] Skipped %d rules already queued/running during dispatch task %s",
+                    skipped_queued, self.request.id,
                 )
 
             return {
@@ -2065,7 +1787,7 @@ def execute_single_custom_rule(self, rule_id: int, execution_owner: str | None =
     release_slot = True
 
     if not _refresh_custom_rule_slot_for_worker(redis_client, rule_id, owner):
-        print(f"[CustomRuleDedup] Skipped rule {rule_id}: already queued or processing")
+        logger.debug("[CustomRuleDedup] Skipped rule %d: already queued or processing", rule_id)
         return {
             "success": True,
             "rule_id": rule_id,
@@ -2115,11 +1837,11 @@ def execute_single_custom_rule(self, rule_id: int, execution_owner: str | None =
 
             try:
                 articles = _execute_custom_rule_sync(db, rule)
-                print(f"Executed custom rule {rule.id} ({rule.name}): {len(articles)} articles")
+                logger.info("Executed custom rule %d (%s): %d articles", rule.id, rule.name, len(articles))
                 return {"success": True, "rule_id": rule_id, "articles_found": len(articles)}
             except Exception as e:
                 db.rollback()
-                print(f"Error executing custom rule {rule.id}: {e}")
+                logger.error("Error executing custom rule %d: %s", rule.id, e)
                 import traceback
 
                 traceback.print_exc()
@@ -2188,8 +1910,6 @@ def summarize_article(article_id: int) -> dict:
         if not provider:
             return {"success": False, "article_id": article_id, "error": "AI provider not found"}
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
         try:
             from app.services.ai_client import AIClientError, create_ai_client
 
@@ -2201,7 +1921,7 @@ def summarize_article(article_id: int) -> dict:
                 default_model.model_id,
                 token_limit_parameter=provider.token_limit_parameter,
             )
-            summary = loop.run_until_complete(client.summarize(content_for_ai, summarize_prompt))
+            summary = asyncio.run(client.summarize(content_for_ai, summarize_prompt))
             article.summary = summary
             db.flush()
             _sync_keyword_matches_for_articles_sync(db, feed.user_id, [article.id])
@@ -2213,8 +1933,6 @@ def summarize_article(article_id: int) -> dict:
         except Exception as exc:
             db.rollback()
             return {"success": False, "article_id": article_id, "error": str(exc)}
-        finally:
-            loop.close()
 
 
 @shared_task(name="app.tasks.feed_tasks.translate_feed_articles")
@@ -2285,37 +2003,33 @@ def translate_feed_articles(feed_id: int) -> dict:
 
 @shared_task(name="app.tasks.feed_tasks.cleanup_old_articles")
 def cleanup_old_articles(days: int = 90) -> dict:
-    """Clean up articles older than specified days (excluding favorites)."""
+    """Clean up articles older than specified days (excluding favorites and read articles)."""
+    from sqlalchemy import and_, not_
+
     from app.models.article import UserArticle
 
     with get_sync_session() as db:
         cutoff = utc_now() - timedelta(days=days)
 
-        # Get IDs of favorited articles
-        favorited = db.execute(
-            select(UserArticle.article_id).where(UserArticle.is_favorite.is_(True))
-        )
-        favorited_ids = {row[0] for row in favorited.fetchall()}
-
-        # Delete old articles that are not favorited
-        if favorited_ids:
-            old_articles = (
-                db.execute(
-                    select(Article).where(
-                        Article.created_at < cutoff, ~Article.id.in_(favorited_ids)
-                    )
+        # Subquery: article IDs that are favorited OR have been read by any user
+        preserved_subq = (
+            select(UserArticle.article_id).where(
+                or_(
+                    UserArticle.is_favorite.is_(True),
+                    UserArticle.is_read.is_(True),
                 )
-                .scalars()
-                .all()
             )
-        else:
-            old_articles = (
-                db.execute(select(Article).where(Article.created_at < cutoff)).scalars().all()
+        ).scalar_subquery()
+
+        result = db.execute(
+            delete(Article).where(
+                and_(
+                    Article.created_at < cutoff,
+                    not_(Article.id.in_(preserved_subq)),
+                )
             )
-
-        count = len(old_articles)
-        for article in old_articles:
-            db.delete(article)
-
+        )
         db.commit()
+        count = result.rowcount
+        logger.info("cleanup_old_articles: deleted %d articles older than %d days", count, days)
         return {"success": True, "deleted": count}
