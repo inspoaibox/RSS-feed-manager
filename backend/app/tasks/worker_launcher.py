@@ -13,7 +13,7 @@ from app.services.browser_fetch_settings import (
     browser_worker_runtime_settings,
     worker_runtime_settings,
 )
-from app.tasks.feed_tasks import get_sync_database_url
+from app.tasks._task_helpers import get_sync_database_url
 
 
 def _coerce_int(value: str | None, fallback: int, minimum: int, maximum: int) -> int:
