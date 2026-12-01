@@ -38,11 +38,12 @@ def _translation_text_expr():
     We concatenate the JSON string values so ILIKE only matches user-visible text,
     not JSON keys or structural characters.
     """
-    # json_extract_path_text is PostgreSQL-specific; SQLite falls back to plain column.
-    # Using func.coalesce to guard against NULL.
-    title_text = func.coalesce(func.json_extract_path_text(Article.translation, "title"), "")
-    content_text = func.coalesce(func.json_extract_path_text(Article.translation, "content"), "")
-    summary_text = func.coalesce(func.json_extract_path_text(Article.translation, "summary"), "")
+    # Use dialect-agnostic JSON subscript access:
+    # PostgreSQL emits:  articles.translation->>'title'
+    # SQLite emits:      json_extract(articles.translation, '$.title')
+    title_text = func.coalesce(Article.translation["title"].astext, "")
+    content_text = func.coalesce(Article.translation["content"].astext, "")
+    summary_text = func.coalesce(Article.translation["summary"].astext, "")
     return func.concat(title_text, " ", content_text, " ", summary_text)
 
 
