@@ -3,8 +3,6 @@
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
-
-logger = logging.getLogger(__name__)
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +12,8 @@ from app.models.feed import Feed
 from app.models.recommended_feed import RecommendedFeed
 from app.models.user import User
 from app.repositories.system_settings_repository import SystemSettingsRepository
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -204,7 +204,10 @@ async def subscribe_to_recommendation(
         )
     except Exception as e:
         # If Celery is not available, ignore - user can manually refresh
-        logger.warning("[Recommendations] Failed to trigger Celery task for feed %d: %s", feed.id, e)
+        logger.warning(
+            "[Recommendations] Failed to trigger Celery task for feed %d: %s",
+            feed.id, e,
+        )
 
     return {"success": True, "message": f"已订阅 {rec.title}，正在抓取文章...", "feed_id": feed.id}
 

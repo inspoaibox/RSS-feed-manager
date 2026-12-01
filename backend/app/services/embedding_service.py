@@ -4,9 +4,9 @@ import logging
 
 import httpx
 
-logger = logging.getLogger(__name__)
-
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSIONS: int = settings.EMBEDDING_DIM

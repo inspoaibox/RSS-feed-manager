@@ -5,8 +5,6 @@ import logging
 from hashlib import md5
 from urllib.parse import urlparse
 
-logger = logging.getLogger(__name__)
-
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import HTTPException, status
@@ -37,6 +35,8 @@ from app.utils.whmcs_monitor import (
     extract_whmcs_status_from_content,
     parse_whmcs_product_state,
 )
+
+logger = logging.getLogger(__name__)
 
 # 默认的同步间隔选项（秒）
 DEFAULT_SYNC_INTERVALS = [300, 900, 1800, 3600, 7200, 14400, 43200, 86400]

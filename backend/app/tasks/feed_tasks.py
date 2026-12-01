@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from hashlib import md5
 
 from celery import shared_task
-from sqlalchemy import delete, insert, literal, or_, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
@@ -17,14 +17,8 @@ from app.models.argos_translation_log import ArgosTranslationLog
 from app.models.article import Article
 from app.models.custom_rule import CustomRule
 from app.models.feed import Feed
-from app.models.keyword_article_match import KeywordArticleMatch
-from app.models.keyword_subscription import KeywordSubscription
 from app.models.proxy_pool import ProxyPoolEntry
 from app.models.user import User
-from app.repositories.keyword_subscription_repository import (
-    build_keyword_conditions,
-    build_keyword_source_conditions,
-)
 from app.services.ai_translation_service import (
     plain_text_to_html,
     translate_text_with_chunking,
@@ -38,25 +32,16 @@ from app.services.translation_scope import (
     translation_satisfies_targets,
 )
 from app.tasks._task_helpers import (
-    ARTICLE_GUID_BATCH_SIZE,
     ARTICLE_TRANSLATION_QUEUE_LOCK_TTL,
-    CUSTOM_RULE_EXECUTION_QUEUE_LOCK_TTL,
-    FEED_REFRESH_QUEUE_LOCK_TTL,
     _acquire_article_translation_slot,
     _acquire_custom_rule_execution_slot,
     _acquire_feed_refresh_slot,
-    _article_translation_slot_key,
     _current_task_queue,
-    _custom_rule_execution_slot_key,
     _existing_article_guids,
     _feed_browser_engine_for_parse,
-    _feed_refresh_slot_key,
     _feed_uses_browser,
     _is_due_for_fetch,
-    _iter_batches,
-    _naive_utc,
     _next_fetch_at,
-    _redis_value_matches,
     _refresh_custom_rule_slot_for_worker,
     _refresh_feed_slot_for_worker,
     _release_article_translation_slot,
@@ -65,7 +50,6 @@ from app.tasks._task_helpers import (
     _rule_uses_browser,
     _sync_keyword_matches_for_articles_sync,
     get_redis_client,
-    get_sync_database_url,
     get_sync_session,
 )
 from app.tasks.embedding_tasks import (

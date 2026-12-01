@@ -6,8 +6,6 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
-logger = logging.getLogger(__name__)
-
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -21,6 +19,8 @@ from app.core.cookies import set_refresh_cookie
 from app.core.security import create_refresh_token, decode_token
 from app.repositories.system_settings_repository import SystemSettingsRepository
 from app.repositories.user_repository import UserRepository
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
