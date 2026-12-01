@@ -29,43 +29,23 @@ def iter_batches(values: Iterable, batch_size: int = READ_STATE_BATCH_SIZE):
         yield batch
 
 
-def _translation_text_expr():
-    """
-    Build an expression that extracts searchable text from the translation JSON column.
-
-    The translation column stores a JSON object like:
-      {"title": "...", "content": "...", "summary": "..."}
-    We concatenate the JSON string values so ILIKE only matches user-visible text,
-    not JSON keys or structural characters.
-    """
-    # Use dialect-agnostic JSON subscript access:
-    # PostgreSQL emits:  articles.translation->>'title'
-    # SQLite emits:      json_extract(articles.translation, '$.title')
-    title_text = func.coalesce(Article.translation["title"].astext, "")
-    content_text = func.coalesce(Article.translation["content"].astext, "")
-    summary_text = func.coalesce(Article.translation["summary"].astext, "")
-    return func.concat(title_text, " ", content_text, " ", summary_text)
-
-
 def build_article_search_conditions(query: str) -> list:
     """Build AND search conditions from whitespace-separated terms."""
     terms = query.strip().split()
-    plain_fields = (
+    fields = (
         Article.title,
         Article.content,
         Article.full_content,
         Article.summary,
         Article.author,
+        Article.translation,
         Feed.title,
     )
 
     conditions = []
     for term in terms:
         pattern = f"%{term}%"
-        per_term = [field.ilike(pattern) for field in plain_fields]
-        # Search within extracted translation text, not raw JSON
-        per_term.append(_translation_text_expr().ilike(pattern))
-        conditions.append(or_(*per_term))
+        conditions.append(or_(*(field.ilike(pattern) for field in fields)))
 
     return conditions
 
