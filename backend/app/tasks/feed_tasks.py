@@ -7,8 +7,6 @@ import uuid
 from datetime import datetime, timedelta
 from hashlib import md5
 
-logger = logging.getLogger(__name__)
-
 from celery import shared_task
 from sqlalchemy import delete, insert, literal, or_, select
 from sqlalchemy.orm import Session
@@ -92,6 +90,7 @@ from app.utils.whmcs_monitor import (
     parse_whmcs_product_state,
 )
 
+logger = logging.getLogger(__name__)
 
 FEED_REFRESH_DISPATCH_LIMIT = int(os.environ.get("FEED_REFRESH_DISPATCH_LIMIT", "100"))
 CUSTOM_RULE_DISPATCH_LIMIT = int(os.environ.get("CUSTOM_RULE_DISPATCH_LIMIT", "10"))
@@ -291,14 +290,18 @@ def _dispatch_article_postprocess_tasks(
                 _dispatch_article_summary(article_id)
                 counts["summary"] += 1
             except Exception as exc:
-                logger.warning("Failed to dispatch summary task for article %s: %s", article_id, exc)
+                logger.warning(
+                    "Failed to dispatch summary task for article %s: %s", article_id, exc
+                )
 
         if article_id in embedding_set:
             try:
                 _dispatch_article_embedding(article_id, auto=True)
                 counts["embedding"] += 1
             except Exception as exc:
-                logger.warning("Failed to dispatch embedding task for article %s: %s", article_id, exc)
+                logger.warning(
+                    "Failed to dispatch embedding task for article %s: %s", article_id, exc
+                )
 
         if push:
             try:
@@ -319,7 +322,12 @@ def _trigger_push_notifications(db: Session, article: Article) -> None:
         pushes_sent = service.check_and_trigger_pushes(article)
 
         if pushes_sent > 0:
-            logger.info("Sent %d push notifications for article %d: %s", pushes_sent, article.id, article.title[:50])
+            logger.info(
+                "Sent %d push notifications for article %d: %s",
+                pushes_sent,
+                article.id,
+                article.title[:50],
+            )
 
     except Exception as e:
         # Don't fail the article save if push notification fails
@@ -1038,124 +1046,124 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
 
         @safe_browser_fetch
         async def _fetch_with_playwright(proxy_url: str | None = None):
-                await validate_outbound_http_url(rule.target_url)
-                from playwright.async_api import async_playwright
+            await validate_outbound_http_url(rule.target_url)
+            from playwright.async_api import async_playwright
 
-                from app.core.config import settings as app_settings
+            from app.core.config import settings as app_settings
 
-                if browser_settings is None:
-                    raise RuntimeError("Browser settings unavailable")
+            if browser_settings is None:
+                raise RuntimeError("Browser settings unavailable")
 
-                launch_kwargs = {
-                    "headless": app_settings.FEED_BROWSER_HEADLESS,
-                    "args": [
-                        "--disable-dev-shm-usage",
-                        "--no-sandbox",
-                    ],
-                }
-                playwright_proxy = _build_playwright_proxy(proxy_url)
-                if playwright_proxy:
-                    launch_kwargs["proxy"] = playwright_proxy
+            launch_kwargs = {
+                "headless": app_settings.FEED_BROWSER_HEADLESS,
+                "args": [
+                    "--disable-dev-shm-usage",
+                    "--no-sandbox",
+                ],
+            }
+            playwright_proxy = _build_playwright_proxy(proxy_url)
+            if playwright_proxy:
+                launch_kwargs["proxy"] = playwright_proxy
 
-                logger.debug("[CustomRule] Starting Playwright for %s", rule.target_url)
-                browser = None
-                context = None
-                try:
-                    async with async_playwright() as p:
-                        browser = await p.chromium.launch(**launch_kwargs)
-                        context = await browser.new_context(
-                            user_agent=browser_settings.user_agent,
-                            viewport={
-                                "width": browser_settings.viewport_width,
-                                "height": browser_settings.viewport_height,
-                            },
-                            locale="en-US",
-                            extra_http_headers={
-                                "Accept-Language": "en-US,en;q=0.9",
-                                "Accept": (
-                                    "text/html,application/xhtml+xml,"
-                                    "application/xml;q=0.9,*/*;q=0.8"
-                                ),
-                            },
-                        )
-                        if cookies_dict:
-                            host = urlparse(rule.target_url).hostname or ""
-                            cookie_list = [
-                                {"name": k, "value": v, "domain": host, "path": "/"}
-                                for k, v in cookies_dict.items()
-                            ]
-                            await context.add_cookies(cookie_list)
-                        await _apply_browser_resource_blocking(context, browser_settings)
-                        page = await context.new_page()
-                        await page.goto(
-                            rule.target_url,
-                            wait_until=browser_settings.playwright_wait_until,
-                            timeout=browser_settings.playwright_timeout_seconds * 1000,
-                        )
-                        return await page.content()
-                finally:
-                    if context:
-                        try:
-                            await context.close()
-                        except Exception:
-                            pass
-                    if browser:
-                        try:
-                            await browser.close()
-                        except Exception:
-                            pass
-
-            async def _fetch_with_httpx(proxy_url: str | None = None):
-                headers = {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                }
-                async with httpx.AsyncClient(
-                    timeout=30.0,
-                    cookies=cookies_dict if cookies_dict else None,
-                    proxy=proxy_url,
-                ) as client:
-                    response = await get_with_safe_redirects(
-                        client, rule.target_url, headers=headers
+            logger.debug("[CustomRule] Starting Playwright for %s", rule.target_url)
+            browser = None
+            context = None
+            try:
+                async with async_playwright() as p:
+                    browser = await p.chromium.launch(**launch_kwargs)
+                    context = await browser.new_context(
+                        user_agent=browser_settings.user_agent,
+                        viewport={
+                            "width": browser_settings.viewport_width,
+                            "height": browser_settings.viewport_height,
+                        },
+                        locale="en-US",
+                        extra_http_headers={
+                            "Accept-Language": "en-US,en;q=0.9",
+                            "Accept": (
+                                "text/html,application/xhtml+xml,"
+                                "application/xml;q=0.9,*/*;q=0.8"
+                            ),
+                        },
                     )
-                    response.raise_for_status()
-                return response.text
-
-            def _fetch_once(proxy_url: str | None = None) -> str:
-                if rule.use_playwright:
-                    return asyncio.run(_fetch_with_playwright(proxy_url))
-                return asyncio.run(_fetch_with_httpx(proxy_url))
-
-            if proxy_mode == "pool":
-                candidates = _get_proxy_candidates_sync(db, rule)
-                if not candidates:
-                    raise RuntimeError("代理池没有可用代理")
-
-                attempted_candidates = candidates[:CUSTOM_RULE_PROXY_POOL_ATTEMPT_LIMIT]
-                last_error = ""
-                for proxy in attempted_candidates:
+                    if cookies_dict:
+                        host = urlparse(rule.target_url).hostname or ""
+                        cookie_list = [
+                            {"name": k, "value": v, "domain": host, "path": "/"}
+                            for k, v in cookies_dict.items()
+                        ]
+                        await context.add_cookies(cookie_list)
+                    await _apply_browser_resource_blocking(context, browser_settings)
+                    page = await context.new_page()
+                    await page.goto(
+                        rule.target_url,
+                        wait_until=browser_settings.playwright_wait_until,
+                        timeout=browser_settings.playwright_timeout_seconds * 1000,
+                    )
+                    return await page.content()
+            finally:
+                if context:
                     try:
-                        html_content = _fetch_once(proxy.proxy_url)
-                        _record_proxy_success_sync(db, proxy)
-                        db.commit()
-                        break
-                    except Exception as exc:
-                        last_error = str(exc)
-                        if is_browser_runtime_error(exc):
-                            raise RuntimeError(f"浏览器运行环境异常，停止代理轮换: {last_error}")
-                        _record_proxy_failure_sync(db, proxy, last_error)
-                        db.commit()
-                else:
-                    raise RuntimeError(
-                        f"代理池本轮 {len(attempted_candidates)}/{len(candidates)} 个代理全部失败: "
-                        f"{last_error or '未知错误'}"
-                    )
-            else:
-                proxy_url = (
-                    getattr(rule, "proxy_url", None)
-                    if proxy_mode == "single" and getattr(rule, "proxy_enabled", False)
-                    else None
+                        await context.close()
+                    except Exception:
+                        pass
+                if browser:
+                    try:
+                        await browser.close()
+                    except Exception:
+                        pass
+
+        async def _fetch_with_httpx(proxy_url: str | None = None):
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+            }
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                cookies=cookies_dict if cookies_dict else None,
+                proxy=proxy_url,
+            ) as client:
+                response = await get_with_safe_redirects(
+                    client, rule.target_url, headers=headers
                 )
-                html_content = _fetch_once(proxy_url)
+                response.raise_for_status()
+            return response.text
+
+        def _fetch_once(proxy_url: str | None = None) -> str:
+            if rule.use_playwright:
+                return asyncio.run(_fetch_with_playwright(proxy_url))
+            return asyncio.run(_fetch_with_httpx(proxy_url))
+
+        if proxy_mode == "pool":
+            candidates = _get_proxy_candidates_sync(db, rule)
+            if not candidates:
+                raise RuntimeError("代理池没有可用代理")
+
+            attempted_candidates = candidates[:CUSTOM_RULE_PROXY_POOL_ATTEMPT_LIMIT]
+            last_error = ""
+            for proxy in attempted_candidates:
+                try:
+                    html_content = _fetch_once(proxy.proxy_url)
+                    _record_proxy_success_sync(db, proxy)
+                    db.commit()
+                    break
+                except Exception as exc:
+                    last_error = str(exc)
+                    if is_browser_runtime_error(exc):
+                        raise RuntimeError(f"浏览器运行环境异常，停止代理轮换: {last_error}")
+                    _record_proxy_failure_sync(db, proxy, last_error)
+                    db.commit()
+            else:
+                raise RuntimeError(
+                    f"代理池本轮 {len(attempted_candidates)}/{len(candidates)} 个代理全部失败: "
+                    f"{last_error or '未知错误'}"
+                )
+        else:
+            proxy_url = (
+                getattr(rule, "proxy_url", None)
+                if proxy_mode == "single" and getattr(rule, "proxy_enabled", False)
+                else None
+            )
+            html_content = _fetch_once(proxy_url)
 
         logger.debug("[CustomRule] Loaded %d bytes", len(html_content))
 
@@ -1556,8 +1564,9 @@ def refresh_due_feeds(self) -> dict:
 
             if skipped_queued:
                 logger.debug(
-                    "[FeedRefreshDedup] Skipped %d feeds already queued/running during dispatch task %s",
-                    skipped_queued, self.request.id,
+                    "[FeedRefreshDedup] Skipped %d feeds already queued/running during dispatch %s",
+                    skipped_queued,
+                    self.request.id,
                 )
 
             return {
@@ -1648,7 +1657,9 @@ def refresh_single_feed(self, feed_id: int, refresh_owner: str | None = None) ->
 
             try:
                 new_count = _refresh_feed_sync(db, feed)
-                logger.info("Refreshed feed %d (%s): %d new articles", feed.id, feed.title, new_count)
+                logger.info(
+                    "Refreshed feed %d (%s): %d new articles", feed.id, feed.title, new_count
+                )
                 return {"success": True, "feed_id": feed_id, "new_articles": new_count}
             except Exception as e:
                 db.rollback()
@@ -1752,8 +1763,9 @@ def execute_all_custom_rules(self) -> dict:
 
             if skipped_queued:
                 logger.debug(
-                    "[CustomRuleDedup] Skipped %d rules already queued/running during dispatch task %s",
-                    skipped_queued, self.request.id,
+                    "[CustomRuleDedup] Skipped %d rules already queued/running during dispatch %s",
+                    skipped_queued,
+                    self.request.id,
                 )
 
             return {
@@ -1837,7 +1849,9 @@ def execute_single_custom_rule(self, rule_id: int, execution_owner: str | None =
 
             try:
                 articles = _execute_custom_rule_sync(db, rule)
-                logger.info("Executed custom rule %d (%s): %d articles", rule.id, rule.name, len(articles))
+                logger.info(
+                    "Executed custom rule %d (%s): %d articles", rule.id, rule.name, len(articles)
+                )
                 return {"success": True, "rule_id": rule_id, "articles_found": len(articles)}
             except Exception as e:
                 db.rollback()

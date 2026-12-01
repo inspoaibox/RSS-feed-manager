@@ -4,17 +4,15 @@ import asyncio
 import logging
 
 from celery import shared_task
-
-logger = logging.getLogger(__name__)
 from sqlalchemy import select
 
 from app.models.ai_provider import AIProvider
 from app.models.article import Article
 from app.models.feed import Feed
 from app.models.user import User
-
-
 from app.tasks._task_helpers import get_redis_client, get_sync_session
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task(name="app.tasks.feed_tasks.generate_article_embedding")
@@ -182,7 +180,11 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
                                     db.flush()
                                 batch_processed += 1
                             except Exception as update_error:
-                                logger.error("Error updating article %d: %s", article.id, update_error)
+                                logger.error(
+                                    "Error updating article %d: %s",
+                                    article.id,
+                                    update_error,
+                                )
                                 errors += 1
                         else:
                             errors += 1

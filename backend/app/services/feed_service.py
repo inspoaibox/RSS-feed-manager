@@ -4,8 +4,6 @@ import json
 import logging
 from urllib.parse import urlparse
 
-logger = logging.getLogger(__name__)
-
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +30,8 @@ from app.utils.feed_parser import (
     parse_feed,
 )
 from app.utils.opml import OPMLParseError, generate_opml, parse_opml
+
+logger = logging.getLogger(__name__)
 
 # 默认的同步间隔选项（秒）
 DEFAULT_SYNC_INTERVALS = [300, 900, 1800, 3600, 7200, 14400, 43200, 86400]
@@ -971,7 +971,11 @@ class FeedService:
                 article.translation_status = "failed"
                 article.translation_error = f"Translation queue dispatch failed: {error}"[:1000]
                 await self.session.commit()
-            logger.warning("[FeedService] Translation dispatch failed for article %s: %s", article_id, error)
+            logger.warning(
+                "[FeedService] Translation dispatch failed for article %s: %s",
+                article_id,
+                error,
+            )
 
     async def reorder(self, user_id: int, data: FeedReorder) -> list[FeedResponse]:
         """Reorder feeds by updating their positions."""
