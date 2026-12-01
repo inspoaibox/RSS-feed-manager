@@ -207,7 +207,10 @@ def generate_embeddings_batch(self, user_id: int, limit: int = 500) -> dict:
 
                     logger.info(
                         "Batch %d/%d completed: processed %d, errors %d",
-                        batch_num + 1, total_batches, processed, errors,
+                        batch_num + 1,
+                        total_batches,
+                        processed,
+                        errors,
                     )
 
                     # Small delay between batches to avoid rate limiting

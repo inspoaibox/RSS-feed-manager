@@ -1065,8 +1065,7 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
                         extra_http_headers={
                             "Accept-Language": "en-US,en;q=0.9",
                             "Accept": (
-                                "text/html,application/xhtml+xml,"
-                                "application/xml;q=0.9,*/*;q=0.8"
+                                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
                             ),
                         },
                     )
@@ -1098,17 +1097,13 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
                         pass
 
         async def _fetch_with_httpx(proxy_url: str | None = None):
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
             async with httpx.AsyncClient(
                 timeout=30.0,
                 cookies=cookies_dict if cookies_dict else None,
                 proxy=proxy_url,
             ) as client:
-                response = await get_with_safe_redirects(
-                    client, rule.target_url, headers=headers
-                )
+                response = await get_with_safe_redirects(client, rule.target_url, headers=headers)
                 response.raise_for_status()
             return response.text
 
@@ -1317,7 +1312,9 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
             if idx == 0:
                 logger.debug(
                     "[CustomRule] First item: title=%s..., link=%s, guid=%s",
-                    title[:50], link, guid[:8],
+                    title[:50],
+                    link,
+                    guid[:8],
                 )
 
             # Check if article exists
@@ -1363,7 +1360,9 @@ def _execute_custom_rule_sync(db: Session, rule: CustomRule) -> list[dict]:
 
         logger.debug(
             "[CustomRule] Skipped %d (no title/link), %d (existing), added %d new",
-            skipped_no_title_link, skipped_existing, len(new_articles),
+            skipped_no_title_link,
+            skipped_existing,
+            len(new_articles),
         )
 
         # Update rule and feed status

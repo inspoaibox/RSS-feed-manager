@@ -822,7 +822,9 @@ class CustomRuleService:
                 if idx == 0:
                     logger.debug(
                         "[CustomRule] First item: title=%s..., link=%s, guid=%s",
-                        title[:50], link, guid[:8],
+                        title[:50],
+                        link,
+                        guid[:8],
                     )
 
                 # Check if article already exists
@@ -851,7 +853,9 @@ class CustomRuleService:
 
             logger.debug(
                 "[CustomRule] Skipped %d (no title/link), %d (existing), added %d new",
-                skipped_no_title_link, skipped_existing, len(new_articles),
+                skipped_no_title_link,
+                skipped_existing,
+                len(new_articles),
             )
 
             # Update rule and feed status

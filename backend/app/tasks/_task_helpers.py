@@ -58,6 +58,7 @@ def get_sync_session():
 # Redis client
 # ---------------------------------------------------------------------------
 
+
 def get_redis_client():
     """Return a Redis client for distributed task locks."""
     import redis
@@ -69,6 +70,7 @@ def get_redis_client():
 # ---------------------------------------------------------------------------
 # Batch helpers
 # ---------------------------------------------------------------------------
+
 
 def _iter_batches(values, batch_size: int = ARTICLE_GUID_BATCH_SIZE):
     batch = []
@@ -157,6 +159,7 @@ def _sync_keyword_matches_for_articles_sync(
 # Feed refresh distributed locks
 # ---------------------------------------------------------------------------
 
+
 def _feed_refresh_slot_key(feed_id: int) -> str:
     return f"refresh_feed_{feed_id}_queued_or_running"
 
@@ -208,6 +211,7 @@ def _release_feed_refresh_slot(redis_client, feed_id: int, owner: str) -> None:
 # Custom rule execution distributed locks
 # ---------------------------------------------------------------------------
 
+
 def _custom_rule_execution_slot_key(rule_id: int) -> str:
     return f"execute_custom_rule_{rule_id}_queued_or_running"
 
@@ -251,6 +255,7 @@ def _release_custom_rule_execution_slot(redis_client, rule_id: int, owner: str) 
 # Article translation distributed locks
 # ---------------------------------------------------------------------------
 
+
 def _article_translation_slot_key(article_id: int) -> str:
     return f"translate_article_{article_id}_queued_or_running"
 
@@ -283,6 +288,7 @@ def _release_article_translation_slot(redis_client, article_id: int, owner: str)
 # Datetime helpers
 # ---------------------------------------------------------------------------
 
+
 def _naive_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -305,6 +311,7 @@ def _is_due_for_fetch(
 # ---------------------------------------------------------------------------
 # Celery task / feed introspection helpers
 # ---------------------------------------------------------------------------
+
 
 def _current_task_queue(task) -> str | None:
     delivery_info = getattr(getattr(task, "request", None), "delivery_info", None) or {}

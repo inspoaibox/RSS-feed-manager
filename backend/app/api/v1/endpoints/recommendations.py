@@ -200,13 +200,15 @@ async def subscribe_to_recommendation(
         result = refresh_single_feed.delay(feed.id)
         logger.info(
             "[Recommendations] Triggered refresh_single_feed for feed %d, task_id=%s",
-            feed.id, result.id,
+            feed.id,
+            result.id,
         )
     except Exception as e:
         # If Celery is not available, ignore - user can manually refresh
         logger.warning(
             "[Recommendations] Failed to trigger Celery task for feed %d: %s",
-            feed.id, e,
+            feed.id,
+            e,
         )
 
     return {"success": True, "message": f"已订阅 {rec.title}，正在抓取文章...", "feed_id": feed.id}
