@@ -2,16 +2,24 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, Edit2, Loader2, Plus, RefreshCw, Send, Trash2, X } from 'lucide-react'
 import api from '@/services/api'
-import type { Category, Feed } from '@/types'
+import type { Category, Feed, KeywordSubscription } from '@/types'
 import { getApiErrorMessage } from '@/utils/apiError'
 import NotificationChannelFields from './NotificationChannelFields'
 import { ChannelConfigError, channelConfig, channelFormFor, emptyChannel, providerNames, type Channel, type Provider } from './notificationChannels'
 
-type SourceType = 'feed' | 'category'
+type SourceType = 'feed' | 'category' | 'keyword'
 type Section = 'channels' | 'rules' | 'history'
+interface RuleSource { id: number; name: string }
 interface Rule {
-  id: number; name: string; source_type: SourceType; source_id: number
-  source_name: string | null; channel_ids: number[]; is_enabled: boolean
+  id: number; name: string; source_type: SourceType; source_ids: number[]
+  sources: RuleSource[]; channel_ids: number[]; is_enabled: boolean
+}
+const sourceTypeNames: Record<SourceType, string> = { category: '分类', feed: 'RSS', keyword: '关键词订阅' }
+
+function describeSources(rule: Rule) {
+  if (!rule.sources.length) return '来源已删除'
+  const names = rule.sources.slice(0, 3).map(source => source.name).join('、')
+  return rule.sources.length > 3 ? `${names} 等 ${rule.sources.length} 个` : names
 }
 interface Delivery {
   id: number; channel_name: string; provider: Provider; article_title: string
@@ -25,7 +33,7 @@ const statusNames: Record<string, string> = {
   pending: '待发送', queued: '已排队', sending: '发送中', sent: '已发送', failed: '发送失败', skipped: '已跳过',
 }
 const emptyRule = {
-  name: '', source_type: 'category' as SourceType, source_id: '', channel_ids: [] as number[],
+  name: '', source_type: 'category' as SourceType, source_ids: [] as number[], channel_ids: [] as number[],
   is_enabled: true,
 }
 const buttonClass = 'inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50'
@@ -46,6 +54,7 @@ export default function NotificationsTab() {
   const [channelEditor, setChannelEditor] = useState<number | 'new' | null>(null)
   const [ruleForm, setRuleForm] = useState({ ...emptyRule })
   const [ruleEditor, setRuleEditor] = useState<number | 'new' | null>(null)
+  const [sourceFilter, setSourceFilter] = useState('')
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('')
 
@@ -64,6 +73,11 @@ export default function NotificationsTab() {
   })
   const { data: categories = [] } = useQuery({
     queryKey: ['categories'], queryFn: async () => (await api.get<Category[]>('/categories')).data,
+  })
+  const { data: keywords = [] } = useQuery({
+    queryKey: ['notification-keyword-sources'],
+    queryFn: async () => (await api.get<KeywordSubscription[]>('/keywords', { params: { include_counts: false } })).data,
+    enabled: section === 'rules',
   })
   const historyQuery = useQuery({
     queryKey: ['notification-deliveries', page, status],
@@ -107,7 +121,7 @@ export default function NotificationsTab() {
   })
   const saveRule = useMutation({
     mutationFn: async () => {
-      const data = { ...ruleForm, source_id: Number(ruleForm.source_id) }
+      const data = ruleForm
       if (ruleEditor === 'new') await api.post(`${endpoint}/rules`, data)
       else await api.put(`${endpoint}/rules/${ruleEditor}`, data)
     },
@@ -117,7 +131,10 @@ export default function NotificationsTab() {
     }, onError: showError,
   })
   const toggleRule = useMutation({
-    mutationFn: (rule: Rule) => api.put(`${endpoint}/rules/${rule.id}`, { ...rule, is_enabled: !rule.is_enabled }),
+    mutationFn: (rule: Rule) => api.put(`${endpoint}/rules/${rule.id}`, {
+      name: rule.name, source_type: rule.source_type, source_ids: rule.sources.map(source => source.id),
+      channel_ids: rule.channel_ids, is_enabled: !rule.is_enabled,
+    }),
     onSuccess: invalidate, onError: showError,
   })
   const deleteRule = useMutation({
@@ -136,11 +153,20 @@ export default function NotificationsTab() {
     setChannelForm(channelFormFor(channel))
   }
   const openRule = (rule?: Rule) => {
-    setNotice(null); setRuleEditor(rule?.id || 'new')
-    setRuleForm(rule ? { name: rule.name, source_type: rule.source_type, source_id: String(rule.source_id),
-      channel_ids: [...rule.channel_ids], is_enabled: rule.is_enabled } : { ...emptyRule, channel_ids: [] })
+    setNotice(null); setRuleEditor(rule?.id || 'new'); setSourceFilter('')
+    setRuleForm(rule ? { name: rule.name, source_type: rule.source_type, source_ids: rule.sources.map(source => source.id),
+      channel_ids: [...rule.channel_ids], is_enabled: rule.is_enabled } : { ...emptyRule, source_ids: [], channel_ids: [] })
   }
-  const sourceOptions = ruleForm.source_type === 'feed' ? feeds.map(feed => ({ id: feed.id, name: feed.title })) : categories
+  const sourceOptions: RuleSource[] = ruleForm.source_type === 'feed' ? feeds.map(feed => ({ id: feed.id, name: feed.title }))
+    : ruleForm.source_type === 'keyword' ? keywords.map(keyword => ({ id: keyword.id, name: keyword.name || keyword.keyword }))
+      : categories
+  const filterText = sourceFilter.trim().toLowerCase()
+  const visibleSources = filterText ? sourceOptions.filter(source => source.name.toLowerCase().includes(filterText)) : sourceOptions
+  const allVisibleSelected = visibleSources.length > 0 && visibleSources.every(source => ruleForm.source_ids.includes(source.id))
+  const toggleSources = (ids: number[], checked: boolean) => setRuleForm(form => ({
+    ...form,
+    source_ids: checked ? [...new Set([...form.source_ids, ...ids])] : form.source_ids.filter(id => !ids.includes(id)),
+  }))
   const editedChannel = channels.find(channel => channel.id === channelEditor)
   const queryError = channelsQuery.error || rulesQuery.error || (section === 'history' ? historyQuery.error : null)
 
@@ -150,7 +176,7 @@ export default function NotificationsTab() {
         <Bell className="h-5 w-5 text-primary-600 mt-0.5 shrink-0" />
         <div>
           <h2 className="font-semibold">把订阅更新发送到你的应用</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">支持飞书、Telegram、企业微信、邮件、Bark、PushPlus、Server酱和通用 Webhook。添加频道后选择分类或 RSS，所有配置仅属于当前账户。</p>
+          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">支持飞书、Telegram、企业微信、邮件、Bark、PushPlus、Server酱和通用 Webhook。添加频道后选择分类、RSS 或关键词订阅（可多选），所有配置仅属于当前账户。</p>
         </div>
       </div>
       {(notice || queryError) && <div role="status" className={`rounded-lg p-3 text-sm ${notice?.success ? 'bg-green-50 text-green-700 dark:bg-green-900/30 dark:text-green-300' : 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'}`}>
@@ -200,17 +226,31 @@ export default function NotificationsTab() {
           <div className="flex justify-between"><h3 className="font-semibold">{ruleEditor === 'new' ? '添加推送规则' : '编辑推送规则'}</h3><button type="button" aria-label="关闭规则编辑" onClick={() => setRuleEditor(null)}><X size={18} /></button></div>
           <label className="block text-sm">规则名称<input required maxLength={100} className={inputClass} value={ruleForm.name} onChange={event => setRuleForm({ ...ruleForm, name: event.target.value })} placeholder="例如：技术分类更新" /></label>
           <div className="grid gap-4 md:grid-cols-2">
-            <label className="text-sm">来源类型<select className={inputClass} value={ruleForm.source_type} onChange={event => setRuleForm({ ...ruleForm, source_type: event.target.value as SourceType, source_id: '' })}><option value="category">某个分类</option><option value="feed">某个 RSS</option></select></label>
-            <label className="text-sm">推送来源<select required className={inputClass} value={ruleForm.source_id} onChange={event => setRuleForm({ ...ruleForm, source_id: event.target.value })}><option value="">请选择{ruleForm.source_type === 'feed' ? '订阅源' : '分类'}</option>{sourceOptions.map(source => <option key={source.id} value={source.id}>{source.name}</option>)}</select></label>
+            <label className="text-sm">来源类型<select className={inputClass} value={ruleForm.source_type} onChange={event => { setSourceFilter(''); setRuleForm({ ...ruleForm, source_type: event.target.value as SourceType, source_ids: [] }) }}><option value="category">分类</option><option value="feed">RSS 订阅源</option><option value="keyword">关键词订阅</option></select></label>
+            <label className="text-sm">筛选来源<input className={inputClass} value={sourceFilter} onChange={event => setSourceFilter(event.target.value)} placeholder={`搜索${sourceTypeNames[ruleForm.source_type]}名称`} /></label>
           </div>
+          <fieldset className="space-y-2">
+            <legend className="sr-only">推送来源</legend>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-sm">推送来源（可多选，已选 {ruleForm.source_ids.length} 个）</span>
+              {visibleSources.length > 0 && <label className="inline-flex gap-2 items-center text-sm">
+                <input type="checkbox" checked={allVisibleSelected} onChange={event => toggleSources(visibleSources.map(source => source.id), event.target.checked)} />
+                {sourceFilter.trim() ? '全选筛选结果' : '全选'}（{visibleSources.length}）
+              </label>}
+            </div>
+            {sourceOptions.length === 0 ? <p className="text-sm text-gray-500">暂无{sourceTypeNames[ruleForm.source_type]}，请先添加。</p>
+              : visibleSources.length === 0 ? <p className="text-sm text-gray-500">没有匹配的{sourceTypeNames[ruleForm.source_type]}。</p>
+                : <div className="max-h-60 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-700 p-2 grid gap-1 sm:grid-cols-2">{visibleSources.map(source => <label key={source.id} className="flex gap-2 items-center text-sm rounded px-2 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-900">
+                  <input type="checkbox" checked={ruleForm.source_ids.includes(source.id)} onChange={event => toggleSources([source.id], event.target.checked)} /><span className="truncate">{source.name}</span></label>)}</div>}
+          </fieldset>
           <fieldset className="space-y-2"><legend className="text-sm mb-2">发送到哪些频道（可多选）</legend><div className="flex flex-wrap gap-3">{channels.map(channel => <label key={channel.id} className="inline-flex gap-2 items-center text-sm rounded-lg bg-gray-50 dark:bg-gray-900 px-3 py-2">
             <input type="checkbox" checked={ruleForm.channel_ids.includes(channel.id)} onChange={event => setRuleForm({ ...ruleForm, channel_ids: event.target.checked ? [...ruleForm.channel_ids, channel.id] : ruleForm.channel_ids.filter(id => id !== channel.id) })} />{channel.name}{!channel.is_enabled && '（停用）'}</label>)}</div></fieldset>
           <label className="flex gap-2 text-sm"><input type="checkbox" checked={ruleForm.is_enabled} onChange={event => setRuleForm({ ...ruleForm, is_enabled: event.target.checked })} />启用规则</label>
-          <div className="flex gap-2"><button className={primaryClass} disabled={saveRule.isPending || !ruleForm.channel_ids.length || !ruleForm.source_id}>{saveRule.isPending && <Loader2 size={16} className="animate-spin" />}保存规则</button><button type="button" className={buttonClass} onClick={() => setRuleEditor(null)}>取消</button></div>
+          <div className="flex gap-2"><button className={primaryClass} disabled={saveRule.isPending || !ruleForm.channel_ids.length || !ruleForm.source_ids.length}>{saveRule.isPending && <Loader2 size={16} className="animate-spin" />}保存规则</button><button type="button" className={buttonClass} onClick={() => setRuleEditor(null)}>取消</button></div>
         </form>}
-        {rulesQuery.isLoading ? <p className="text-sm text-gray-500">加载规则中…</p> : rules.length === 0 ? <div className={`${panelClass} text-sm text-gray-500`}>暂无推送规则。选择一个分类或 RSS，即可自动发送更新。</div> : rules.map(rule => <div key={rule.id} className={`${panelClass} flex flex-wrap items-center justify-between gap-4`}>
-          <div><h4 className="font-medium">{rule.name} <span className="text-xs text-gray-500">{rule.is_enabled ? '已启用' : '已停用'}</span></h4><p className="text-sm text-gray-500 mt-1">{rule.source_type === 'category' ? '分类' : 'RSS'}：{rule.source_name || '来源已删除'}</p><p className="text-sm text-gray-500 mt-1">发送到：{rule.channel_ids.map(id => channels.find(channel => channel.id === id)?.name).filter(Boolean).join('、') || '未绑定频道，请编辑规则'}</p></div>
-          <div className="flex flex-wrap gap-2"><button className={buttonClass} onClick={() => openRule(rule)}><Edit2 size={15} />编辑</button><button className={buttonClass} disabled={toggleRule.isPending || !rule.channel_ids.length || !rule.source_name} onClick={() => toggleRule.mutate(rule)}>{rule.is_enabled ? '停用' : '启用'}</button><button className={`${buttonClass} text-red-600`} disabled={deleteRule.isPending} onClick={() => { if (confirm(`删除推送规则“${rule.name}”？`)) deleteRule.mutate(rule.id) }}><Trash2 size={15} />删除</button></div>
+        {rulesQuery.isLoading ? <p className="text-sm text-gray-500">加载规则中…</p> : rules.length === 0 ? <div className={`${panelClass} text-sm text-gray-500`}>暂无推送规则。选择分类、RSS 或关键词订阅，即可自动发送更新。</div> : rules.map(rule => <div key={rule.id} className={`${panelClass} flex flex-wrap items-center justify-between gap-4`}>
+          <div className="min-w-0"><h4 className="font-medium">{rule.name} <span className="text-xs text-gray-500">{rule.is_enabled ? '已启用' : '已停用'}</span></h4><p className="text-sm text-gray-500 mt-1">{sourceTypeNames[rule.source_type]}：{describeSources(rule)}</p><p className="text-sm text-gray-500 mt-1">发送到：{rule.channel_ids.map(id => channels.find(channel => channel.id === id)?.name).filter(Boolean).join('、') || '未绑定频道，请编辑规则'}</p></div>
+          <div className="flex flex-wrap gap-2"><button className={buttonClass} onClick={() => openRule(rule)}><Edit2 size={15} />编辑</button><button className={buttonClass} disabled={toggleRule.isPending || !rule.channel_ids.length || !rule.sources.length} onClick={() => toggleRule.mutate(rule)}>{rule.is_enabled ? '停用' : '启用'}</button><button className={`${buttonClass} text-red-600`} disabled={deleteRule.isPending} onClick={() => { if (confirm(`删除推送规则“${rule.name}”？`)) deleteRule.mutate(rule.id) }}><Trash2 size={15} />删除</button></div>
         </div>)}
       </div>}
 

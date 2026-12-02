@@ -14,8 +14,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocked.get.mockImplementation(async (url: string) => ({ data:
     url.endsWith('/channels') ? [workChannel] :
-    url === '/feeds' ? [{ id: 2, title: 'RSS feed' }] :
+    url === '/feeds' ? [{ id: 2, title: 'RSS feed' }, { id: 4, title: 'Tech News' }, { id: 5, title: 'World news' }] :
     url === '/categories' ? [{ id: 3, name: 'Technology' }] :
+    url === '/keywords' ? [{ id: 9, name: 'AI news', keyword: 'openai' }] :
     url.endsWith('/deliveries') ? { items: [], total: 0, page: 1, page_size: 20 } : [],
   }))
   mocked.post.mockResolvedValue({ data: { success: true, message: '测试消息已发送' } })
@@ -55,11 +56,45 @@ it('lets users connect a category to selected channels', async () => {
   fireEvent.click(screen.getByRole('tab', { name: '推送规则' }))
   fireEvent.click(screen.getByRole('button', { name: '添加规则' }))
   fireEvent.change(screen.getByLabelText('规则名称'), { target: { value: 'Tech updates' } })
-  fireEvent.change(screen.getByLabelText('推送来源'), { target: { value: '3' } })
+  fireEvent.click(screen.getByLabelText('Technology'))
   fireEvent.click(screen.getByLabelText('Work'))
   fireEvent.click(screen.getByRole('button', { name: '保存规则' }))
   await waitFor(() => expect(mocked.post).toHaveBeenCalledWith('/external-notifications/rules', {
-    name: 'Tech updates', source_type: 'category', source_id: 3, channel_ids: [7], is_enabled: true,
+    name: 'Tech updates', source_type: 'category', source_ids: [3], channel_ids: [7], is_enabled: true,
+  }))
+})
+
+it('selects every feed at once and narrows select-all to the filter', async () => {
+  show()
+  await screen.findByText('Work')
+  fireEvent.click(screen.getByRole('tab', { name: '推送规则' }))
+  fireEvent.click(screen.getByRole('button', { name: '添加规则' }))
+  fireEvent.change(screen.getByLabelText('规则名称'), { target: { value: 'All feeds' } })
+  fireEvent.change(screen.getByLabelText('来源类型'), { target: { value: 'feed' } })
+  fireEvent.change(screen.getByLabelText('筛选来源'), { target: { value: 'news' } })
+  fireEvent.click(screen.getByLabelText('全选筛选结果（2）'))
+  expect(screen.getByText('推送来源（可多选，已选 2 个）')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('筛选来源'), { target: { value: '' } })
+  fireEvent.click(screen.getByLabelText('全选（3）'))
+  fireEvent.click(screen.getByLabelText('Work'))
+  fireEvent.click(screen.getByRole('button', { name: '保存规则' }))
+  await waitFor(() => expect(mocked.post).toHaveBeenCalledWith('/external-notifications/rules', {
+    name: 'All feeds', source_type: 'feed', source_ids: [4, 5, 2], channel_ids: [7], is_enabled: true,
+  }))
+})
+
+it('offers keyword subscriptions as a rule source', async () => {
+  show()
+  await screen.findByText('Work')
+  fireEvent.click(screen.getByRole('tab', { name: '推送规则' }))
+  fireEvent.click(screen.getByRole('button', { name: '添加规则' }))
+  fireEvent.change(screen.getByLabelText('规则名称'), { target: { value: 'AI' } })
+  fireEvent.change(screen.getByLabelText('来源类型'), { target: { value: 'keyword' } })
+  fireEvent.click(await screen.findByLabelText('AI news'))
+  fireEvent.click(screen.getByLabelText('Work'))
+  fireEvent.click(screen.getByRole('button', { name: '保存规则' }))
+  await waitFor(() => expect(mocked.post).toHaveBeenCalledWith('/external-notifications/rules', {
+    name: 'AI', source_type: 'keyword', source_ids: [9], channel_ids: [7], is_enabled: true,
   }))
 })
 

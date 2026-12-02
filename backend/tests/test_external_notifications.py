@@ -21,6 +21,7 @@ from app.models.article import Article
 from app.models.category import Category
 from app.models.external_notification import NotificationChannel, NotificationDelivery
 from app.models.feed import Feed
+from app.models.keyword_subscription import KeywordSubscription
 from app.models.user import User
 from app.services import notification_sender as sender
 from app.services.backup_export import generate_backup_data
@@ -58,7 +59,7 @@ async def channel(client, headers, name="Work", provider="feishu"):
 
 async def rule(client, headers, channel_ids, source_id, source_type="feed"):
     response = await client.post(f"{PREFIX}/rules", headers=headers, json={
-        "name": "Updates", "source_type": source_type, "source_id": source_id, "channel_ids": channel_ids,
+        "name": "Updates", "source_type": source_type, "source_ids": [source_id], "channel_ids": channel_ids,
     })
     assert response.status_code == 201, response.text
     return response.json()
@@ -91,7 +92,7 @@ async def test_rule_rejects_foreign_sources_and_channels(client, db_session):
     other = await channel(client, context.headers[1])
     for source_id, ids in [(context.other_feed_id, [own["id"]]), (context.feed_id, [other["id"]])]:
         response = await client.post(f"{PREFIX}/rules", headers=context.headers[0], json={
-            "name": "Bad", "source_type": "feed", "source_id": source_id, "channel_ids": ids,
+            "name": "Bad", "source_type": "feed", "source_ids": [source_id], "channel_ids": ids,
         })
         assert response.status_code == 404
 
@@ -318,3 +319,123 @@ async def test_dispatch_does_not_queue_pending_messages_twice(client, db_session
     assert await db_session.run_sync(queue_pending_deliveries) == ids
     assert await db_session.run_sync(lambda session: claim_delivery(session, ids[0]))
     assert await db_session.run_sync(lambda session: claim_delivery(session, ids[0])) is None
+
+
+async def extra_feed(db, context, title):
+    feed = Feed(user_id=context.user_id, url=f"https://example.com/{title}/rss", title=title)
+    db.add(feed)
+    await db.commit()
+    return feed.id
+
+
+async def delivery_titles(db):
+    return sorted((await db.execute(select(NotificationDelivery.article_title))).scalars())
+
+
+async def post_rule(client, headers, name, source_type, source_ids, channel_ids):
+    return await client.post(f"{PREFIX}/rules", headers=headers, json={
+        "name": name, "source_type": source_type, "source_ids": source_ids,
+        "channel_ids": channel_ids,
+    })
+
+
+@pytest.mark.asyncio
+async def test_rule_with_multiple_feeds_notifies_each_selected_feed(client, db_session):
+    context = await setup(db_session)
+    second_id = await extra_feed(db_session, context, "Second")
+    unselected_id = await extra_feed(db_session, context, "Unselected")
+    destination = await channel(client, context.headers[0])
+    response = await post_rule(client, context.headers[0], "Many", "feed",
+                               [context.feed_id, second_id], [destination["id"]])
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["source_ids"] == sorted([context.feed_id, second_id])
+    assert sorted(source["name"] for source in body["sources"]) == ["Feed 0", "Second"]
+    db_session.add_all([
+        Article(feed_id=context.feed_id, guid="m1", title="From first"),
+        Article(feed_id=second_id, guid="m2", title="From second"),
+        Article(feed_id=unselected_id, guid="m3", title="From unselected"),
+    ])
+    await db_session.commit()
+    assert await delivery_titles(db_session) == ["From first", "From second"]
+
+
+@pytest.mark.asyncio
+async def test_rule_rejects_partially_foreign_source_list(client, db_session):
+    context = await setup(db_session)
+    destination = await channel(client, context.headers[0])
+    response = await post_rule(client, context.headers[0], "Mixed", "feed",
+                               [context.feed_id, context.other_feed_id], [destination["id"]])
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_keyword_rule_notifies_only_matching_articles(client, db_session):
+    context = await setup(db_session)
+    other_user_id = (await db_session.execute(
+        select(Feed.user_id).where(Feed.id == context.other_feed_id)
+    )).scalar_one()
+    keyword = KeywordSubscription(user_id=context.user_id, name="AI news", keyword="openai")
+    inactive = KeywordSubscription(
+        user_id=context.user_id, name="Paused", keyword="paused", is_active=False
+    )
+    foreign = KeywordSubscription(user_id=other_user_id, name="Theirs", keyword="theirs")
+    db_session.add_all([keyword, inactive, foreign])
+    await db_session.flush()
+    keyword_id, inactive_id, foreign_id = keyword.id, inactive.id, foreign.id
+    await db_session.commit()
+    destination = await channel(client, context.headers[0])
+    rejected = await post_rule(client, context.headers[0], "Foreign", "keyword",
+                               [foreign_id], [destination["id"]])
+    assert rejected.status_code == 404
+    response = await post_rule(client, context.headers[0], "Keywords", "keyword",
+                               [keyword_id, inactive_id], [destination["id"]])
+    assert response.status_code == 201, response.text
+    assert sorted(source["name"] for source in response.json()["sources"]) == ["AI news", "Paused"]
+    db_session.add_all([
+        Article(feed_id=context.feed_id, guid="k1", title="OpenAI ships a model"),
+        Article(feed_id=context.feed_id, guid="k2", title="Weather report"),
+        Article(feed_id=context.feed_id, guid="k3", title="paused topic"),
+        Article(feed_id=context.other_feed_id, guid="k4", title="openai elsewhere"),
+    ])
+    await db_session.commit()
+    assert await delivery_titles(db_session) == ["OpenAI ships a model"]
+
+
+@pytest.mark.asyncio
+async def test_backup_round_trips_multi_source_rules_and_reads_legacy_format(client, db_session):
+    context = await setup(db_session)
+    second_id = await extra_feed(db_session, context, "Second")
+    keyword = KeywordSubscription(user_id=context.user_id, name="AI", keyword="openai")
+    db_session.add(keyword)
+    await db_session.flush()
+    keyword_id = keyword.id
+    await db_session.commit()
+    destination = await channel(client, context.headers[0])
+    for name, source_type, ids in [
+        ("Feeds", "feed", [context.feed_id, second_id]),
+        ("Words", "keyword", [keyword_id]),
+    ]:
+        response = await post_rule(client, context.headers[0], name, source_type, ids,
+                                   [destination["id"]])
+        assert response.status_code == 201, response.text
+    backup = await generate_backup_data(db_session, context.user_id)
+    exported = {rule["name"]: rule for rule in backup["notification_rules"]}
+    assert sorted(exported["Feeds"]["sources"]) == [
+        "https://example.com/0/rss", "https://example.com/Second/rss"
+    ]
+    assert exported["Words"]["sources"] == ["openai"]
+    backup["notification_rules"].append({
+        "name": "Legacy", "source_type": "category", "source": "Technology",
+        "channel_names": [destination["name"]], "is_enabled": True,
+    })
+    result = await import_backup_data(db_session, context.user_id, backup)
+    await db_session.commit()
+    assert result.success, result.errors
+    rules = {
+        rule["name"]: rule
+        for rule in (await client.get(f"{PREFIX}/rules", headers=context.headers[0])).json()
+    }
+    assert set(rules) == {"Feeds", "Words", "Legacy"}
+    assert len(rules["Feeds"]["source_ids"]) == 2
+    assert rules["Legacy"]["source_ids"] == [context.category_id]

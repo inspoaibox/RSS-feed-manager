@@ -1,9 +1,10 @@
 """Persist notifications in the same transaction as newly ingested articles."""
 
 import functools
+from collections import defaultdict
 from urllib.parse import urlparse
 
-from sqlalchemy import event, select
+from sqlalchemy import event, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.article import Article
@@ -12,8 +13,14 @@ from app.models.external_notification import (
     NotificationDelivery,
     NotificationRule,
     NotificationRuleChannel,
+    NotificationRuleSource,
 )
 from app.models.feed import Feed
+from app.models.keyword_subscription import KeywordSubscription
+from app.repositories.keyword_subscription_repository import (
+    build_keyword_conditions,
+    build_keyword_source_conditions,
+)
 
 
 def article_message(article: Article, feed: Feed) -> str:
@@ -26,6 +33,41 @@ def article_message(article: Article, feed: Feed) -> str:
     if article.link and urlparse(article.link).scheme in {"http", "https"}:
         parts.append(f"原文：{article.link}")
     return "\n".join(parts)[:4000]
+
+
+def _keyword_hits(
+    db: Session, keyword_ids: set[int], user_ids: set[int], article_ids: list[int]
+) -> dict[int, set[int]]:
+    """Map each keyword subscription id to the given article ids it matches."""
+    if not keyword_ids:
+        return {}
+    keywords = db.execute(
+        select(KeywordSubscription).where(
+            KeywordSubscription.id.in_(keyword_ids),
+            KeywordSubscription.user_id.in_(user_ids),
+        )
+    ).scalars()
+    hits: dict[int, set[int]] = {}
+    for keyword in keywords:
+        conditions = build_keyword_conditions(keyword)
+        matched: set[int] = set()
+        if conditions:
+            source_conditions = build_keyword_source_conditions(keyword)
+            for offset in range(0, len(article_ids), 500):
+                matched.update(
+                    db.execute(
+                        select(Article.id)
+                        .join(Feed, Article.feed_id == Feed.id)
+                        .where(
+                            Feed.user_id == keyword.user_id,
+                            Article.id.in_(article_ids[offset : offset + 500]),
+                            or_(*conditions),
+                            *source_conditions,
+                        )
+                    ).scalars()
+                )
+        hits[keyword.id] = matched
+    return hits
 
 
 def enqueue_new_articles(db: Session, articles: list[Article]) -> int:
@@ -49,6 +91,17 @@ def enqueue_new_articles(db: Session, articles: list[Article]) -> int:
     ).all()
     if not routes:
         return 0
+    rule_sources: dict[int, set[int]] = defaultdict(set)
+    for rule_id, source_id in db.execute(
+        select(NotificationRuleSource.rule_id, NotificationRuleSource.source_id).where(
+            NotificationRuleSource.rule_id.in_({rule.id for rule, _ in routes})
+        )
+    ):
+        rule_sources[rule_id].add(source_id)
+    keyword_ids = set().union(
+        *(rule_sources[rule.id] for rule, _ in routes if rule.source_type == "keyword")
+    )
+    keyword_hits = _keyword_hits(db, keyword_ids, user_ids, [article.id for article in articles])
     seen = set()
     for offset in range(0, len(articles), 500):
         ids = [article.id for article in articles[offset : offset + 500]]
@@ -67,8 +120,14 @@ def enqueue_new_articles(db: Session, articles: list[Article]) -> int:
         for rule, channel in routes:
             if rule.user_id != feed.user_id:
                 continue
-            source_id = feed.id if rule.source_type == "feed" else feed.category_id
-            if source_id != rule.source_id or (channel.id, article.id) in seen:
+            sources = rule_sources[rule.id]
+            if rule.source_type == "feed":
+                matched = feed.id in sources
+            elif rule.source_type == "category":
+                matched = feed.category_id in sources
+            else:
+                matched = any(article.id in keyword_hits.get(kid, ()) for kid in sources)
+            if not matched or (channel.id, article.id) in seen:
                 continue
             seen.add((channel.id, article.id))
             db.add(

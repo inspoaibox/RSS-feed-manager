@@ -33,22 +33,33 @@ class NotificationChannel(BaseModel):
 
 class NotificationRule(BaseModel):
     __tablename__ = "notification_rules"
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id", "name", "source_type", "source_id", name="uq_notification_rule_name_source"
-        ),
-    )
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(100))
     source_type: Mapped[str] = mapped_column(String(20))
-    source_id: Mapped[int] = mapped_column(Integer)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     user: Mapped["User"] = relationship(back_populates="notification_rules")
     channel_links: Mapped[list["NotificationRuleChannel"]] = relationship(
         back_populates="rule",
         cascade="all, delete-orphan",
     )
+    source_links: Mapped[list["NotificationRuleSource"]] = relationship(
+        back_populates="rule",
+        cascade="all, delete-orphan",
+    )
+
+
+class NotificationRuleSource(Base):
+    """A feed, category or keyword subscription id, interpreted by the rule's source_type."""
+
+    __tablename__ = "notification_rule_sources"
+
+    rule_id: Mapped[int] = mapped_column(
+        ForeignKey("notification_rules.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    source_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    rule: Mapped["NotificationRule"] = relationship(back_populates="source_links")
 
 
 class NotificationRuleChannel(Base):

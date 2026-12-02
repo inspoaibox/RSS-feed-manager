@@ -2,10 +2,24 @@
 
 from sqlalchemy import select
 
-from app.models.external_notification import NotificationChannel, NotificationRule
+from app.models.category import Category
+from app.models.external_notification import (
+    NotificationChannel,
+    NotificationRule,
+    NotificationRuleSource,
+)
+from app.models.feed import Feed
+from app.models.keyword_subscription import KeywordSubscription
 from app.schemas.external_notification import ChannelCreate, ChannelUpdate, RestoredRulePayload
 from app.services.external_notification_service import ExternalNotificationService
 from app.services.notification_sender import decrypt_channel_config
+
+# Portable natural key per source type, since ids differ between installations.
+SOURCE_KEYS = {
+    "feed": (Feed, Feed.url),
+    "category": (Category, Category.name),
+    "keyword": (KeywordSubscription, KeywordSubscription.keyword),
+}
 
 
 async def export_notification_settings(db, user_id: int) -> dict:
@@ -21,24 +35,24 @@ async def export_notification_settings(db, user_id: int) -> dict:
     )
     channel_names = {channel.id: channel.name for channel in channels}
     rules = await service.list_rules(user_id)
-    from app.models.category import Category
-    from app.models.feed import Feed
 
     exported_rules = []
     for rule in rules:
-        model = Feed if rule.source_type == "feed" else Category
-        source = (
-            await db.execute(
-                select(model).where(model.id == rule.source_id, model.user_id == user_id)
-            )
-        ).scalar_one_or_none()
-        if not source:
+        model, key = SOURCE_KEYS[rule.source_type]
+        sources = list(
+            (
+                await db.execute(
+                    select(key).where(model.id.in_(rule.source_ids), model.user_id == user_id)
+                )
+            ).scalars()
+        )
+        if not sources:
             continue
         exported_rules.append(
             {
                 "name": rule.name,
                 "source_type": rule.source_type,
-                "source": source.url if rule.source_type == "feed" else source.name,
+                "sources": sources,
                 "channel_names": [
                     channel_names[channel_id]
                     for channel_id in rule.channel_ids
@@ -94,22 +108,29 @@ async def import_notification_settings(db, user_id: int, data: dict) -> list[str
         except Exception:
             # Validation messages may include credential values. Report only safe text.
             errors.append("一个通知频道导入失败，请检查名称、凭据或应用类型")
-    from app.models.category import Category
-    from app.models.feed import Feed
-
     for values in data.get("notification_rules", []):
         try:
             async with db.begin_nested():
                 names = values.get("channel_names")
                 if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
                     raise ValueError("频道名称列表无效")
-                model = Feed if values.get("source_type") == "feed" else Category
-                key = Feed.url if model is Feed else Category.name
-                source = (
-                    await db.execute(
-                        select(model).where(model.user_id == user_id, key == values.get("source"))
-                    )
-                ).scalar_one_or_none()
+                source_type = values.get("source_type")
+                if source_type not in SOURCE_KEYS:
+                    raise ValueError("来源类型无效")
+                # Backups made before multi-source rules store a single "source".
+                source_keys = values.get("sources", [values.get("source")])
+                if not isinstance(source_keys, list) or any(
+                    not isinstance(item, str) for item in source_keys
+                ):
+                    raise ValueError("来源列表无效")
+                model, key = SOURCE_KEYS[source_type]
+                source_ids = list(
+                    (
+                        await db.execute(
+                            select(model.id).where(model.user_id == user_id, key.in_(source_keys))
+                        )
+                    ).scalars()
+                )
                 channels = list(
                     (
                         await db.execute(
@@ -120,25 +141,31 @@ async def import_notification_settings(db, user_id: int, data: dict) -> list[str
                         )
                     ).scalars()
                 )
-                if not source or len(channels) != len(set(names)):
+                if not source_ids or len(channels) != len(set(names)):
                     raise ValueError("来源或频道不存在")
                 payload = RestoredRulePayload(
                     name=values.get("name"),
-                    source_type=values.get("source_type"),
-                    source_id=source.id,
+                    source_type=source_type,
+                    source_ids=source_ids,
                     channel_ids=channels,
                     is_enabled=values.get("is_enabled", True),
                 )
                 existing = (
-                    await db.execute(
-                        select(NotificationRule).where(
-                            NotificationRule.user_id == user_id,
-                            NotificationRule.name == payload.name,
-                            NotificationRule.source_type == payload.source_type,
-                            NotificationRule.source_id == payload.source_id,
+                    (
+                        await db.execute(
+                            select(NotificationRule)
+                            .join(NotificationRuleSource)
+                            .where(
+                                NotificationRule.user_id == user_id,
+                                NotificationRule.name == payload.name,
+                                NotificationRule.source_type == payload.source_type,
+                                NotificationRuleSource.source_id.in_(source_ids),
+                            )
                         )
                     )
-                ).scalar_one_or_none()
+                    .scalars()
+                    .first()
+                )
                 await service.save_rule(user_id, payload, existing.id if existing else None)
         except Exception:
             errors.append("一个通知规则导入失败，请检查来源和关联频道")

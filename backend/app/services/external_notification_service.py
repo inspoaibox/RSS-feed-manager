@@ -1,5 +1,7 @@
 """Owner-scoped channel and notification rule management."""
 
+from collections.abc import Iterable
+
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,8 +12,10 @@ from app.models.external_notification import (
     NotificationDelivery,
     NotificationRule,
     NotificationRuleChannel,
+    NotificationRuleSource,
 )
 from app.models.feed import Feed
+from app.models.keyword_subscription import KeywordSubscription
 from app.schemas.external_notification import (
     ChannelCreate,
     ChannelResponse,
@@ -19,6 +23,7 @@ from app.schemas.external_notification import (
     DeliveryList,
     RulePayload,
     RuleResponse,
+    RuleSource,
 )
 from app.services.notification_sender import (
     SECRET_CONFIG_FIELDS,
@@ -27,6 +32,12 @@ from app.services.notification_sender import (
     encrypt_channel_config,
     validate_channel_config,
 )
+
+SOURCE_MODELS = {
+    "feed": (Feed, Feed.title),
+    "category": (Category, Category.name),
+    "keyword": (KeywordSubscription, KeywordSubscription.name),
+}
 
 
 class ExternalNotificationService:
@@ -175,16 +186,34 @@ class ExternalNotificationService:
             raise HTTPException(status_code=404, detail="推送规则不存在")
         return rule
 
-    async def rule_response(self, rule: NotificationRule):
-        model = Feed if rule.source_type == "feed" else Category
-        source = (
-            await self.db.execute(
-                select(model).where(
-                    model.id == rule.source_id,
-                    model.user_id == rule.user_id,
+    async def source_names(
+        self, user_id: int, source_type: str, source_ids: Iterable[int]
+    ) -> dict[int, str]:
+        model, label = SOURCE_MODELS[source_type]
+        ids = list(set(source_ids))
+        if not ids:
+            return {}
+        rows = await self.db.execute(
+            select(model.id, label).where(model.id.in_(ids), model.user_id == user_id)
+        )
+        return {source_id: name for source_id, name in rows.all()}
+
+    async def rule_source_ids(self, rule_id: int) -> list[int]:
+        return list(
+            (
+                await self.db.execute(
+                    select(NotificationRuleSource.source_id)
+                    .where(NotificationRuleSource.rule_id == rule_id)
+                    .order_by(NotificationRuleSource.source_id)
                 )
             )
-        ).scalar_one_or_none()
+            .scalars()
+            .all()
+        )
+
+    async def rule_response(self, rule: NotificationRule):
+        source_ids = await self.rule_source_ids(rule.id)
+        names = await self.source_names(rule.user_id, rule.source_type, source_ids)
         channels = (
             (
                 await self.db.execute(
@@ -203,13 +232,13 @@ class ExternalNotificationService:
             id=rule.id,
             name=rule.name,
             source_type=rule.source_type,
-            source_id=rule.source_id,
+            source_ids=source_ids,
             channel_ids=list(channels),
-            source_name=source.title
-            if isinstance(source, Feed)
-            else source.name
-            if source
-            else None,
+            sources=[
+                RuleSource(id=source_id, name=names[source_id])
+                for source_id in source_ids
+                if source_id in names
+            ],
             is_enabled=rule.is_enabled,
         )
 
@@ -229,15 +258,8 @@ class ExternalNotificationService:
 
     async def save_rule(self, user_id: int, data: RulePayload, rule_id: int | None = None):
         rule = await self.owned_rule(user_id, rule_id) if rule_id is not None else None
-        model = Feed if data.source_type == "feed" else Category
-        source = (
-            await self.db.execute(
-                select(model.id).where(
-                    model.id == data.source_id,
-                    model.user_id == user_id,
-                )
-            )
-        ).scalar_one_or_none()
+        source_ids = set(data.source_ids)
+        found_sources = await self.source_names(user_id, data.source_type, source_ids)
         channel_ids = set(data.channel_ids)
         owned_ids = set(
             (
@@ -251,15 +273,19 @@ class ExternalNotificationService:
             .scalars()
             .all()
         )
-        if source is None or owned_ids != channel_ids:
+        if set(found_sources) != source_ids or owned_ids != channel_ids:
             raise HTTPException(status_code=404, detail="来源或通知频道不存在")
         if not data.name.strip():
             raise HTTPException(status_code=422, detail="规则名称不能为空")
-        duplicate = select(NotificationRule.id).where(
-            NotificationRule.user_id == user_id,
-            NotificationRule.name == data.name.strip(),
-            NotificationRule.source_type == data.source_type,
-            NotificationRule.source_id == data.source_id,
+        duplicate = (
+            select(NotificationRule.id)
+            .join(NotificationRuleSource, NotificationRuleSource.rule_id == NotificationRule.id)
+            .where(
+                NotificationRule.user_id == user_id,
+                NotificationRule.name == data.name.strip(),
+                NotificationRule.source_type == data.source_type,
+                NotificationRuleSource.source_id.in_(source_ids),
+            )
         )
         if rule_id is not None:
             duplicate = duplicate.where(NotificationRule.id != rule_id)
@@ -270,20 +296,23 @@ class ExternalNotificationService:
         if rule is None:
             rule = NotificationRule(user_id=user_id)
             self.db.add(rule)
-        rule.name, rule.source_type, rule.source_id = (
-            data.name.strip(),
-            data.source_type,
-            data.source_id,
-        )
+        rule.name, rule.source_type = data.name.strip(), data.source_type
         rule.is_enabled = data.is_enabled
         await self.db.flush()
         await self.db.execute(
             delete(NotificationRuleChannel).where(NotificationRuleChannel.rule_id == rule.id)
         )
+        await self.db.execute(
+            delete(NotificationRuleSource).where(NotificationRuleSource.rule_id == rule.id)
+        )
         self.db.add_all(
             [
                 NotificationRuleChannel(rule_id=rule.id, channel_id=channel_id)
                 for channel_id in channel_ids
+            ]
+            + [
+                NotificationRuleSource(rule_id=rule.id, source_id=source_id)
+                for source_id in source_ids
             ]
         )
         await self.db.flush()

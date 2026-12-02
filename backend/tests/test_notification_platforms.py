@@ -133,7 +133,7 @@ async def test_new_channels_encrypt_isolate_preserve_and_restore(
         json={
             "name": "Updates",
             "source_type": "feed",
-            "source_id": feed_id,
+            "source_ids": [feed_id],
             "channel_ids": [data["id"]],
         },
     )

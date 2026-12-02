@@ -541,7 +541,7 @@ async def test_orphan_rule_backup_restores_into_a_new_account_without_allowing_e
         json={
             "name": "Updates",
             "source_type": "feed",
-            "source_id": feed_id,
+            "source_ids": [feed_id],
             "channel_ids": [channel["id"]],
         },
     )
@@ -561,7 +561,7 @@ async def test_orphan_rule_backup_restores_into_a_new_account_without_allowing_e
         json={
             "name": "Empty new",
             "source_type": "feed",
-            "source_id": rules[0]["source_id"],
+            "source_ids": rules[0]["source_ids"],
             "channel_ids": [],
         },
     )

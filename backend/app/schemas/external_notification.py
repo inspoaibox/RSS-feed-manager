@@ -1,14 +1,14 @@
 """Request and response validation for external notifications."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 Provider = Literal[
     "feishu", "telegram", "wecom", "email", "bark", "pushplus", "serverchan", "webhook"
 ]
-SourceType = Literal["feed", "category"]
+SourceType = Literal["feed", "category", "keyword"]
 DeliveryStatus = Literal["pending", "queued", "sending", "sent", "failed", "skipped"]
 
 
@@ -88,15 +88,21 @@ class ChannelResponse(BaseModel):
 class RulePayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     source_type: SourceType
-    source_id: int = Field(..., ge=1)
+    source_ids: list[Annotated[int, Field(ge=1)]] = Field(..., min_length=1, max_length=5000)
     channel_ids: list[int] = Field(..., min_length=1, max_length=20)
     is_enabled: bool = True
 
 
+class RuleSource(BaseModel):
+    id: int
+    name: str
+
+
 class RuleResponse(RulePayload):
+    source_ids: list[int] = Field(default_factory=list)
     channel_ids: list[int] = Field(default_factory=list)
     id: int
-    source_name: str | None
+    sources: list[RuleSource] = Field(default_factory=list)
 
 
 class RestoredRulePayload(RulePayload):

@@ -12,6 +12,7 @@ from app.models.external_notification import (
     NotificationDelivery,
     NotificationRule,
     NotificationRuleChannel,
+    NotificationRuleSource,
 )
 from app.models.feed import Feed
 from app.models.google_translate_key import GoogleTranslateKey
@@ -51,6 +52,7 @@ __all__ = [
     "NotificationChannel",
     "NotificationRule",
     "NotificationRuleChannel",
+    "NotificationRuleSource",
     "NotificationDelivery",
 ]
 
