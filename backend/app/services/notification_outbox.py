@@ -21,6 +21,20 @@ from app.repositories.keyword_subscription_repository import (
     build_keyword_conditions,
     build_keyword_source_conditions,
 )
+from app.services.ai_translation_service import extract_text_from_html
+
+EXCERPT_CHARS = 500
+
+
+def article_excerpt(article: Article, limit: int = EXCERPT_CHARS) -> str:
+    for value in (article.content, article.summary, article.full_content):
+        if not value or not value.strip():
+            continue
+        lines = (line.strip() for line in extract_text_from_html(value).splitlines())
+        text = "\n".join(line for line in lines if line)
+        if text:
+            return text if len(text) <= limit else text[:limit].rstrip() + "…"
+    return ""
 
 
 def article_message(article: Article, feed: Feed) -> str:
@@ -30,6 +44,9 @@ def article_message(article: Article, feed: Feed) -> str:
         if article.published_at.tzinfo is None:
             timestamp += "Z"
         parts.append(f"发布时间：{timestamp}")
+    excerpt = article_excerpt(article)
+    if excerpt:
+        parts.append(f"内容：\n{excerpt}")
     if article.link and urlparse(article.link).scheme in {"http", "https"}:
         parts.append(f"原文：{article.link}")
     return "\n".join(parts)[:4000]
