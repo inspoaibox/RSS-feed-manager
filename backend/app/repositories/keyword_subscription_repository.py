@@ -11,6 +11,8 @@ from app.models.feed import Feed
 from app.models.keyword_article_match import KeywordArticleMatch
 from app.models.keyword_subscription import KeywordSubscription
 
+ARTICLE_ID_BATCH_SIZE = 1000
+
 
 def build_keyword_conditions(keyword: KeywordSubscription) -> list:
     """Build SQLAlchemy conditions for a keyword subscription."""
@@ -210,32 +212,35 @@ class KeywordSubscriptionRepository:
         if not subscription_ids:
             return
 
-        await self.session.execute(
-            delete(KeywordArticleMatch).where(
-                KeywordArticleMatch.article_id.in_(unique_article_ids),
-                KeywordArticleMatch.keyword_subscription_id.in_(subscription_ids),
-            )
-        )
-
-        for subscription in subscriptions:
-            conditions = build_keyword_conditions(subscription)
-            source_conditions = build_keyword_source_conditions(subscription)
-            if not conditions:
-                continue
-
+        # Batch the ids: a feed can hold more articles than a statement may bind parameters.
+        for offset in range(0, len(unique_article_ids), ARTICLE_ID_BATCH_SIZE):
+            batch = unique_article_ids[offset : offset + ARTICLE_ID_BATCH_SIZE]
             await self.session.execute(
-                insert(KeywordArticleMatch).from_select(
-                    ["keyword_subscription_id", "article_id"],
-                    select(literal(subscription.id), Article.id)
-                    .join(Feed, Article.feed_id == Feed.id)
-                    .where(
-                        Feed.user_id == user_id,
-                        Article.id.in_(unique_article_ids),
-                        or_(*conditions),
-                        *source_conditions,
-                    ),
+                delete(KeywordArticleMatch).where(
+                    KeywordArticleMatch.article_id.in_(batch),
+                    KeywordArticleMatch.keyword_subscription_id.in_(subscription_ids),
                 )
             )
+
+            for subscription in subscriptions:
+                conditions = build_keyword_conditions(subscription)
+                source_conditions = build_keyword_source_conditions(subscription)
+                if not conditions:
+                    continue
+
+                await self.session.execute(
+                    insert(KeywordArticleMatch).from_select(
+                        ["keyword_subscription_id", "article_id"],
+                        select(literal(subscription.id), Article.id)
+                        .join(Feed, Article.feed_id == Feed.id)
+                        .where(
+                            Feed.user_id == user_id,
+                            Article.id.in_(batch),
+                            or_(*conditions),
+                            *source_conditions,
+                        ),
+                    )
+                )
 
         await self.session.flush()
 
